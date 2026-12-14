@@ -197,6 +197,8 @@ export interface ExecutorDeps {
   /** Authoritative Python agent bridge for dynamic Stage 7 plugin tool execution. */
   pythonBridge?: PythonAgentBridge;
   getPythonBridge?: () => PythonAgentBridge;
+  /** Publish Python-authored screen drawing scene snapshots to the transparent overlay window. */
+  publishScreenDrawing?: (snapshot: import('../../shared/types').ScreenDrawingSceneSnapshot) => Promise<void>;
 }
 
 export class ToolExecutors {
@@ -413,7 +415,26 @@ export class ToolExecutors {
         case 'screen_highlight_control':
           return await this.highlightControl(args, signal);
         case 'screen_draw_arrow':
+          if (args.start && args.end && !args.selector) {
+            return await this.executeScreenDrawingTool('arrow', args);
+          }
           return await this.highlightControl({ ...args, shape: 'arrow' }, signal);
+        case 'screen_draw_stroke':
+          return await this.executeScreenDrawingTool('freehand', args);
+        case 'screen_draw_box':
+          return await this.executeScreenDrawingTool('box', args);
+        case 'screen_draw_circle':
+          return await this.executeScreenDrawingTool('circle', args);
+        case 'screen_draw_callout':
+          return await this.executeScreenDrawingTool('callout', args);
+        case 'screen_draw_spotlight':
+          return await this.executeScreenDrawingTool('spotlight', args);
+        case 'screen_draw_pointer_flight':
+          return await this.executeScreenDrawingTool('pointer_flight', args);
+        case 'screen_draw_undo':
+          return await this.executeScreenDrawingAction('undo');
+        case 'screen_draw_clear':
+          return await this.executeScreenDrawingAction('clear');
         case 'screen_clear_annotations':
           this.deps.clearVisualGuidance?.(typeof args.selector === 'string' ? args.selector : undefined);
           return { ok: true, content: 'Pixel visual guidance annotations were cleared.', detail: { cleared: true } };
@@ -1419,6 +1440,36 @@ export class ToolExecutors {
         element: exact[0],
         bounds,
       },
+    };
+  }
+
+  private async executeScreenDrawingTool(kind: string, args: Record<string, unknown>): Promise<ToolResult> {
+    const bridge = this.deps.getPythonBridge?.() ?? this.deps.pythonBridge;
+    if (!bridge) {
+      return { ok: false, content: 'Pixel screen drawing engine is unavailable.', errorCode: 'UNAVAILABLE' };
+    }
+    const snap = await bridge.drawingAdd({ ...args, kind });
+    await this.deps.publishScreenDrawing?.(snap);
+    return {
+      ok: true,
+      content: `Drew ${kind} annotation on the transparent screen overlay (${snap.annotations.length} active annotation(s)).`,
+      detail: { snapshot: snap },
+    };
+  }
+
+  private async executeScreenDrawingAction(action: 'undo' | 'clear'): Promise<ToolResult> {
+    const bridge = this.deps.getPythonBridge?.() ?? this.deps.pythonBridge;
+    if (!bridge) {
+      return { ok: false, content: 'Pixel screen drawing engine is unavailable.', errorCode: 'UNAVAILABLE' };
+    }
+    const snap = action === 'undo' ? await bridge.drawingUndo() : await bridge.drawingClear();
+    await this.deps.publishScreenDrawing?.(snap);
+    return {
+      ok: true,
+      content: action === 'undo'
+        ? `Undid the last screen drawing annotation (${snap.annotations.length} remaining).`
+        : 'Cleared all screen drawing annotations from the overlay.',
+      detail: { snapshot: snap },
     };
   }
 

@@ -406,6 +406,7 @@ export class VoiceService {
           if (controller.signal.aborted) return { ok: false, error: 'Speech was cancelled.' };
           const genStart = performance.now();
           let audioBuffer: Buffer | null = null;
+          let mediaType = 'audio/wav';
 
           const bridge = this.routing?.pythonBridge ?? this.routing?.getPythonBridge?.();
           if (bridge && ttsProvider !== 'edge') {
@@ -421,6 +422,7 @@ export class VoiceService {
               if (!pyTts.ok) return { ok: false, error: pyTts.error ?? `Cloud TTS (${ttsProvider}) failed.` };
               if (pyTts.audioBase64) {
                 audioBuffer = Buffer.from(pyTts.audioBase64, 'base64');
+                mediaType = pyTts.mediaType ?? 'audio/wav';
                 usedBackend = `python/${ttsProvider}`;
               }
             } catch {
@@ -441,16 +443,24 @@ export class VoiceService {
               return { ok: false, error: cloudTts.error ?? `Cloud TTS (${ttsProvider}) failed.` };
             }
             audioBuffer = Buffer.from(cloudTts.audioBase64, 'base64');
+            mediaType = cloudTts.mimeType ?? 'audio/mpeg';
             usedBackend = `cloud/${cloudTts.provider}`;
           }
           generationMs += Math.round(performance.now() - genStart);
 
-          const outputPath = join(tmpdir(), `pixel-voice-tts-${process.pid}-${randomUUID()}.wav`);
+          const isWav =
+            mediaType.includes('wav') ||
+            (audioBuffer.length >= 12 &&
+              audioBuffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+              audioBuffer.subarray(8, 12).toString('ascii') === 'WAVE');
+          const ext = isWav ? 'wav' : 'mp3';
+          const outputPath = join(tmpdir(), `pixel-voice-tts-${process.pid}-${randomUUID()}.${ext}`);
           try {
             writeFileSync(outputPath, audioBuffer, { flag: 'wx', mode: 0o600 });
             const playbackStarted = performance.now();
             try {
-              await runPowerShell(PLAY_WAV_SCRIPT, 120_000, controller.signal, { CYPS_AUDIO_FILE: outputPath }, () => setPlaybackActive(true));
+              const script = isWav ? PLAY_WAV_SCRIPT : PLAY_MP3_SCRIPT;
+              await runPowerShell(script, 120_000, controller.signal, { CYPS_AUDIO_FILE: outputPath }, () => setPlaybackActive(true));
             } finally {
               setPlaybackActive(false);
             }
@@ -681,6 +691,22 @@ export const PLAY_WAV_SCRIPT = [
   '$ErrorActionPreference = "Stop";',
   '$player = [System.Media.SoundPlayer]::new($env:CYPS_AUDIO_FILE);',
   'try { $player.Load(); $player.PlaySync(); } finally { $player.Dispose(); }',
+].join(' ');
+
+export const PLAY_MP3_SCRIPT = [
+  '$ErrorActionPreference = "Stop";',
+  'Add-Type -AssemblyName presentationCore;',
+  '$player = New-Object System.Windows.Media.MediaPlayer;',
+  'try {',
+  '  $uri = [System.Uri]::new((Resolve-Path -LiteralPath $env:CYPS_AUDIO_FILE).Path);',
+  '  $player.Open($uri);',
+  '  $deadline = [DateTime]::UtcNow.AddSeconds(10);',
+  '  while (-not $player.NaturalDuration.HasTimeSpan -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 30 }',
+  '  $player.Play();',
+  '  $durMs = if ($player.NaturalDuration.HasTimeSpan) { [int]$player.NaturalDuration.TimeSpan.TotalMilliseconds + 150 } else { 4000 };',
+  '  $endAt = [DateTime]::UtcNow.AddMilliseconds([Math]::Min(115000, [Math]::Max(300, $durMs)));',
+  '  while ([DateTime]::UtcNow -lt $endAt) { Start-Sleep -Milliseconds 50 }',
+  '} finally { $player.Stop(); $player.Close(); }',
 ].join(' ');
 
 export const VOICES_SCRIPT = [

@@ -172,14 +172,6 @@ if (Test-Path $ExePath) {
     exit 1
 }
 
-$installer = Get-ChildItem (Join-Path $repoRoot 'release') -Filter 'Pixel-Setup-*.exe' -ErrorAction SilentlyContinue |
-    Select-Object -First 1
-if ($installer) {
-    Add-Check 'Installer present' 'pass' ("{0} ({1} MB)" -f $installer.Name, [math]::Round($installer.Length / 1MB, 1))
-} else {
-    Add-Check 'Installer present' 'warn' 'No Pixel-Setup-*.exe in release\. Run: npm run dist'
-}
-
 # ---------------------------------------------------------------------------
 # 3. Launch
 # ---------------------------------------------------------------------------

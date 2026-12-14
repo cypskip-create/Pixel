@@ -38,7 +38,7 @@ internal static class Program
     private const int MaxNodes = 4000;
     private const int BudgetMs = 1500;
     private const int DefaultResults = 8;
-    private const int MaxResults = 25;
+    private const int MaxResults = 80;
     private const uint PrintWindowFullContent = 2;
     private const int MaxCaptureDimension = 8192;
     private const long MaxCapturePixels = 24000000;
@@ -62,17 +62,77 @@ internal static class Program
     [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hWnd);
     [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
     [DllImport("user32.dll")] private static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] private static extern bool GetCursorPos(out NativePoint point);
+    [DllImport("user32.dll")] private static extern int GetSystemMetrics(int nIndex);
+    [DllImport("user32.dll")] private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+    [DllImport("user32.dll")] private static extern bool BringWindowToTop(IntPtr hWnd);
+    [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll", SetLastError = true)] private static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
     [DllImport("user32.dll")] private static extern void mouse_event(uint dwFlags, uint dx, uint dy, uint dwData, UIntPtr dwExtraInfo);
     [DllImport("user32.dll")] private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
 
     private const int SwRestore = 9;
+    private const int SmXVirtualScreen = 76;
+    private const int SmYVirtualScreen = 77;
+    private const int SmCxVirtualScreen = 78;
+    private const int SmCyVirtualScreen = 79;
+    private const int SmCxScreen = 0;
+    private const int SmCyScreen = 1;
+    private const uint InputMouse = 0;
+    private const uint InputKeyboard = 1;
     private const uint MouseEventLeftDown = 0x0002;
     private const uint MouseEventLeftUp = 0x0004;
     private const uint MouseEventRightDown = 0x0008;
     private const uint MouseEventRightUp = 0x0010;
     private const uint MouseEventMiddleDown = 0x0020;
     private const uint MouseEventMiddleUp = 0x0040;
+    private const uint MouseEventWheel = 0x0800;
+    private const uint MouseEventHWheel = 0x1000;
+    private const uint KeyEventExtendedKey = 0x0001;
     private const uint KeyEventKeyUp = 0x0002;
+    private const uint KeyEventUnicode = 0x0004;
+    private const int VkEscape = 0x1B;
+    private const int HumanOverrideThresholdPx = 28;
+    private static readonly object SkydiveInputLock = new object();
+    private static bool LastEscapeDown = false;
+    private static long LastEscapePressMs = 0;
+    private static bool DoubleEscapeTriggered = false;
+    private static readonly Stopwatch InputClock = Stopwatch.StartNew();
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct INPUT
+    {
+        public uint type;
+        public InputUnion U;
+    }
+
+    [StructLayout(LayoutKind.Explicit)]
+    private struct InputUnion
+    {
+        [FieldOffset(0)] public MOUSEINPUT mi;
+        [FieldOffset(0)] public KEYBDINPUT ki;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MOUSEINPUT
+    {
+        public int dx;
+        public int dy;
+        public uint mouseData;
+        public uint dwFlags;
+        public uint time;
+        public UIntPtr dwExtraInfo;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct KEYBDINPUT
+    {
+        public ushort wVk;
+        public ushort wScan;
+        public uint dwFlags;
+        public uint time;
+        public UIntPtr dwExtraInfo;
+    }
 
     private const uint EventSystemForeground = 0x0003;
     private const uint EventSystemMinimizeStart = 0x0016;
@@ -268,7 +328,7 @@ internal static class Program
         if (key == "control" || key == "ctrl" || key == "commandorcontrol") { virtualKey = 0x11; return true; }
         else if (key == "shift") { virtualKey = 0x10; return true; }
         else if (key == "alt") { virtualKey = 0x12; return true; }
-        else if (key == "super" || key == "meta" || key == "command") { virtualKey = 0x5B; return true; }
+        else if (key == "super" || key == "meta" || key == "command" || key == "win" || key == "windows") { virtualKey = 0x5B; return true; }
         else
         {
             modifier = false;
@@ -350,6 +410,18 @@ internal static class Program
                 return MouseAction(args);
             case "send_keys":
                 return SendKeysAction(args);
+            case "capture_screen_fast":
+                return CaptureScreenFast(args);
+            case "get_cursor_pos":
+                return GetCursorPosSnapshot(args);
+            case "desktop_mouse":
+                return DesktopMouseAction(args);
+            case "desktop_type":
+                return DesktopTypeAction(args);
+            case "desktop_key":
+                return DesktopKeyAction(args);
+            case "desktop_batch":
+                return DesktopBatchAction(args);
             default:
                 throw new InvalidOperationException("Unknown command: " + command);
         }
@@ -762,11 +834,11 @@ internal static class Program
     private static object FindElements(Dictionary<string, object> args)
     {
         string text = args != null && args.ContainsKey("text") ? (Convert.ToString(args["text"]) ?? "").Trim() : "";
-        if (text.Length == 0) throw new ArgumentException("'text' is required.");
+        bool enumerateAll = text.Length == 0;
         string needle = text.ToLowerInvariant();
 
-        int max = DefaultResults;
-        if (args.ContainsKey("maxResults")) max = Math.Max(1, Math.Min(MaxResults, Convert.ToInt32(args["maxResults"])));
+        int max = enumerateAll ? 60 : DefaultResults;
+        if (args != null && args.ContainsKey("maxResults")) max = Math.Max(1, Math.Min(MaxResults, Convert.ToInt32(args["maxResults"])));
 
         HashSet<string> roles = null;
         var roleList = args.ContainsKey("roles") ? args["roles"] as ArrayList : null;
@@ -815,7 +887,9 @@ internal static class Program
                 offscreen = info.IsOffscreen;
                 enabled = info.IsEnabled;
                 bounds = info.BoundingRectangle;
-                score = Score(name.ToLowerInvariant(), automationId.ToLowerInvariant(), needle);
+                score = enumerateAll
+                    ? InteractiveRoleScore(role, name, enabled)
+                    : Score(name.ToLowerInvariant(), automationId.ToLowerInvariant(), needle);
             }
             catch (Exception) { continue; } // the element vanished or rejected a property read
             if (score >= 0 && !offscreen)
@@ -1369,14 +1443,568 @@ internal static class Program
         return -1;
     }
 
+    private static int InteractiveRoleScore(string role, string name, bool enabled)
+    {
+        if (!enabled) return -1;
+        switch (role)
+        {
+            case "Button":
+            case "Edit":
+            case "Hyperlink":
+            case "MenuItem":
+            case "TabItem":
+                return string.IsNullOrWhiteSpace(name) ? 2 : 0;
+            case "CheckBox":
+            case "RadioButton":
+            case "ComboBox":
+            case "ListItem":
+            case "TreeItem":
+            case "Slider":
+            case "Document":
+                return string.IsNullOrWhiteSpace(name) ? 3 : 1;
+            default:
+                return string.IsNullOrWhiteSpace(name) ? -1 : 4;
+        }
+    }
+
+    private static bool ForceFocusHandle(IntPtr handle)
+    {
+        if (handle == IntPtr.Zero) return false;
+        if (IsIconic(handle)) ShowWindow(handle, SwRestore);
+        if (SetForegroundWindow(handle) && GetForegroundWindow() == handle) return true;
+        IntPtr fg = GetForegroundWindow();
+        uint dummy;
+        uint fgThread = fg != IntPtr.Zero ? GetWindowThreadProcessId(fg, out dummy) : 0;
+        uint myThread = GetCurrentThreadId();
+        uint targetThread = GetWindowThreadProcessId(handle, out dummy);
+        bool attachedFg = false;
+        bool attachedTarget = false;
+        try
+        {
+            if (fgThread != 0 && fgThread != myThread) attachedFg = AttachThreadInput(myThread, fgThread, true);
+            if (targetThread != 0 && targetThread != myThread) attachedTarget = AttachThreadInput(myThread, targetThread, true);
+            BringWindowToTop(handle);
+            SetForegroundWindow(handle);
+        }
+        finally
+        {
+            if (attachedTarget) AttachThreadInput(myThread, targetThread, false);
+            if (attachedFg) AttachThreadInput(myThread, fgThread, false);
+        }
+        return GetForegroundWindow() == handle;
+    }
+
     private static object FocusWindow(Dictionary<string, object> args)
     {
         WindowRecord target = ResolveRecord(args);
-        if (IsIconic(target.Handle)) ShowWindow(target.Handle, SwRestore);
-        bool focused = SetForegroundWindow(target.Handle);
+        bool focused = ForceFocusHandle(target.Handle);
         return new Dictionary<string, object> {
             { "window", PublicWindow(target) },
             { "focused", focused || GetForegroundWindow() == target.Handle }
+        };
+    }
+
+    private static bool PollDoubleEscape(bool resetIfTriggered)
+    {
+        bool escDown = IsKeyDown(VkEscape);
+        long nowMs = InputClock.ElapsedMilliseconds;
+        lock (SkydiveInputLock)
+        {
+            if (escDown && !LastEscapeDown)
+            {
+                if (LastEscapePressMs > 0 && (nowMs - LastEscapePressMs) <= 480)
+                {
+                    DoubleEscapeTriggered = true;
+                }
+                LastEscapePressMs = nowMs;
+            }
+            LastEscapeDown = escDown;
+            bool triggered = DoubleEscapeTriggered;
+            if (resetIfTriggered && triggered)
+            {
+                DoubleEscapeTriggered = false;
+                LastEscapePressMs = 0;
+            }
+            return triggered;
+        }
+    }
+
+    private static object GetCursorPosSnapshot(Dictionary<string, object> args)
+    {
+        bool resetEsc = args != null && args.ContainsKey("resetEscape") && Convert.ToBoolean(args["resetEscape"]);
+        NativePoint pt;
+        GetCursorPos(out pt);
+        bool dblEsc = PollDoubleEscape(resetEsc);
+        return new Dictionary<string, object>
+        {
+            { "x", pt.X },
+            { "y", pt.Y },
+            { "doubleEscapeTriggered", dblEsc },
+            { "escapeDown", IsKeyDown(VkEscape) },
+            { "timestampMs", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() }
+        };
+    }
+
+    private static ImageCodecInfo FindJpegEncoder()
+    {
+        foreach (ImageCodecInfo codec in ImageCodecInfo.GetImageEncoders())
+        {
+            if (string.Equals(codec.MimeType, "image/jpeg", StringComparison.OrdinalIgnoreCase))
+                return codec;
+        }
+        return null;
+    }
+
+    private static string ComputeFastBitmapHash(Bitmap bmp)
+    {
+        unchecked
+        {
+            ulong hash = 14695981039346656037UL;
+            int stepX = Math.Max(1, bmp.Width / 32);
+            int stepY = Math.Max(1, bmp.Height / 18);
+            for (int y = 0; y < bmp.Height; y += stepY)
+            {
+                for (int x = 0; x < bmp.Width; x += stepX)
+                {
+                    Color c = bmp.GetPixel(x, y);
+                    byte qR = (byte)(c.R >> 4);
+                    byte qG = (byte)(c.G >> 4);
+                    byte qB = (byte)(c.B >> 4);
+                    hash ^= (ulong)((qR << 8) | (qG << 4) | qB);
+                    hash *= 1099511628211UL;
+                }
+            }
+            return hash.ToString("x16");
+        }
+    }
+
+    private static object CaptureScreenFast(Dictionary<string, object> args)
+    {
+        int screenX = args != null && args.ContainsKey("x") ? Convert.ToInt32(args["x"]) : 0;
+        int screenY = args != null && args.ContainsKey("y") ? Convert.ToInt32(args["y"]) : 0;
+        int screenW = args != null && args.ContainsKey("width") ? Convert.ToInt32(args["width"]) : GetSystemMetrics(SmCxScreen);
+        int screenH = args != null && args.ContainsKey("height") ? Convert.ToInt32(args["height"]) : GetSystemMetrics(SmCyScreen);
+        if (screenW <= 0) screenW = Math.Max(1, GetSystemMetrics(SmCxVirtualScreen));
+        if (screenH <= 0) screenH = Math.Max(1, GetSystemMetrics(SmCyVirtualScreen));
+
+        int maxW = args != null && args.ContainsKey("maxWidth") ? Math.Max(320, Math.Min(2560, Convert.ToInt32(args["maxWidth"]))) : 1366;
+        int maxH = args != null && args.ContainsKey("maxHeight") ? Math.Max(200, Math.Min(1440, Convert.ToInt32(args["maxHeight"]))) : 768;
+        int quality = args != null && args.ContainsKey("quality") ? Math.Max(35, Math.Min(95, Convert.ToInt32(args["quality"]))) : 78;
+        string format = args != null && args.ContainsKey("format") ? (Convert.ToString(args["format"]) ?? "jpeg").ToLowerInvariant() : "jpeg";
+
+        double scale = Math.Min(1.0, Math.Min((double)maxW / screenW, (double)maxH / screenH));
+        int outW = Math.Max(1, (int)Math.Round(screenW * scale));
+        int outH = Math.Max(1, (int)Math.Round(screenH * scale));
+
+        NativePoint cursor;
+        GetCursorPos(out cursor);
+        bool dblEsc = PollDoubleEscape(false);
+
+        using (var raw = new Bitmap(screenW, screenH, PixelFormat.Format24bppRgb))
+        {
+            using (var g = Graphics.FromImage(raw))
+            {
+                g.CopyFromScreen(screenX, screenY, 0, 0, new Size(screenW, screenH), CopyPixelOperation.SourceCopy);
+            }
+
+            Bitmap targetBmp = raw;
+            Bitmap scaled = null;
+            try
+            {
+                if (outW != screenW || outH != screenH)
+                {
+                    scaled = new Bitmap(outW, outH, PixelFormat.Format24bppRgb);
+                    using (var sg = Graphics.FromImage(scaled))
+                    {
+                        sg.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.Bilinear;
+                        sg.CompositingQuality = System.Drawing.Drawing2D.CompositingQuality.HighSpeed;
+                        sg.DrawImage(raw, 0, 0, outW, outH);
+                    }
+                    targetBmp = scaled;
+                }
+
+                string frameHash = ComputeFastBitmapHash(targetBmp);
+                using (var ms = new MemoryStream())
+                {
+                    string mime = "image/jpeg";
+                    ImageCodecInfo jpegCodec = format == "png" ? null : FindJpegEncoder();
+                    if (jpegCodec != null)
+                    {
+                        using (var ep = new EncoderParameters(1))
+                        {
+                            ep.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, (long)quality);
+                            targetBmp.Save(ms, jpegCodec, ep);
+                        }
+                    }
+                    else
+                    {
+                        mime = "image/png";
+                        targetBmp.Save(ms, ImageFormat.Png);
+                    }
+
+                    return new Dictionary<string, object>
+                    {
+                        { "base64", Convert.ToBase64String(ms.ToArray()) },
+                        { "format", mime },
+                        { "width", outW },
+                        { "height", outH },
+                        { "screenX", screenX },
+                        { "screenY", screenY },
+                        { "screenWidth", screenW },
+                        { "screenHeight", screenH },
+                        { "cursorX", cursor.X },
+                        { "cursorY", cursor.Y },
+                        { "frameHash", frameHash },
+                        { "doubleEscapeTriggered", dblEsc },
+                        { "capturedAtMs", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() }
+                    };
+                }
+            }
+            finally
+            {
+                if (scaled != null) scaled.Dispose();
+            }
+        }
+    }
+
+    private static void SendMouseFlags(uint flags, uint mouseData = 0)
+    {
+        INPUT[] inputs = new INPUT[1];
+        inputs[0].type = InputMouse;
+        inputs[0].U.mi.dwFlags = flags;
+        inputs[0].U.mi.mouseData = mouseData;
+        SendInput(1, inputs, Marshal.SizeOf(typeof(INPUT)));
+    }
+
+    private static void SendKeyInput(ushort vk, ushort scan, uint flags)
+    {
+        INPUT[] inputs = new INPUT[1];
+        inputs[0].type = InputKeyboard;
+        inputs[0].U.ki.wVk = vk;
+        inputs[0].U.ki.wScan = scan;
+        inputs[0].U.ki.dwFlags = flags;
+        SendInput(1, inputs, Marshal.SizeOf(typeof(INPUT)));
+    }
+
+    private static bool MoveCursorSmooth(int targetX, int targetY, string speedTier, bool detectHumanOverride, out NativePoint finalCursor)
+    {
+        GetCursorPos(out finalCursor);
+        string tier = (speedTier ?? "normal").ToLowerInvariant();
+        int steps = tier == "fastest" ? 1 : (tier == "careful" ? 16 : 7);
+        int stepDelayMs = tier == "fastest" ? 0 : (tier == "careful" ? 11 : 7);
+
+        if (steps <= 1)
+        {
+            SetCursorPos(targetX, targetY);
+            GetCursorPos(out finalCursor);
+            return false;
+        }
+
+        int startX = finalCursor.X;
+        int startY = finalCursor.Y;
+        int expectedX = startX;
+        int expectedY = startY;
+
+        for (int i = 1; i <= steps; i++)
+        {
+            if (PollDoubleEscape(false))
+            {
+                GetCursorPos(out finalCursor);
+                return true;
+            }
+            if (detectHumanOverride && i > 1)
+            {
+                NativePoint actual;
+                GetCursorPos(out actual);
+                int dx = actual.X - expectedX;
+                int dy = actual.Y - expectedY;
+                if ((dx * dx + dy * dy) > (HumanOverrideThresholdPx * HumanOverrideThresholdPx))
+                {
+                    finalCursor = actual;
+                    return true;
+                }
+            }
+            double t = (double)i / steps;
+            double eased = 1.0 - Math.Pow(1.0 - t, 3.0);
+            expectedX = (int)Math.Round(startX + (targetX - startX) * eased);
+            expectedY = (int)Math.Round(startY + (targetY - startY) * eased);
+            SetCursorPos(expectedX, expectedY);
+            if (stepDelayMs > 0) Thread.Sleep(stepDelayMs);
+        }
+        GetCursorPos(out finalCursor);
+        return false;
+    }
+
+    private static object DesktopMouseAction(Dictionary<string, object> args)
+    {
+        string action = args != null && args.ContainsKey("action") ? (Convert.ToString(args["action"]) ?? "click").ToLowerInvariant() : "click";
+        string speedTier = args != null && args.ContainsKey("speedTier") ? (Convert.ToString(args["speedTier"]) ?? "normal") : "normal";
+        bool detectOverride = args == null || !args.ContainsKey("detectHumanOverride") || Convert.ToBoolean(args["detectHumanOverride"]);
+        NativePoint cur;
+        GetCursorPos(out cur);
+        int x = args != null && args.ContainsKey("x") ? Convert.ToInt32(args["x"]) : cur.X;
+        int y = args != null && args.ContainsKey("y") ? Convert.ToInt32(args["y"]) : cur.Y;
+        int toX = args != null && args.ContainsKey("toX") ? Convert.ToInt32(args["toX"]) : x;
+        int toY = args != null && args.ContainsKey("toY") ? Convert.ToInt32(args["toY"]) : y;
+        int delta = args != null && args.ContainsKey("delta") ? Convert.ToInt32(args["delta"]) : -3;
+        bool horizontal = args != null && args.ContainsKey("horizontal") && Convert.ToBoolean(args["horizontal"]);
+
+        if (PollDoubleEscape(false))
+        {
+            return new Dictionary<string, object>
+            {
+                { "action", action }, { "x", cur.X }, { "y", cur.Y },
+                { "executed", false }, { "doubleEscapeTriggered", true }, { "humanOverride", false }
+            };
+        }
+
+        NativePoint afterMove;
+        bool interrupted = MoveCursorSmooth(x, y, speedTier, detectOverride, out afterMove);
+        if (interrupted)
+        {
+            bool dbl = PollDoubleEscape(false);
+            return new Dictionary<string, object>
+            {
+                { "action", action }, { "x", afterMove.X }, { "y", afterMove.Y },
+                { "executed", false }, { "humanOverride", !dbl }, { "doubleEscapeTriggered", dbl }
+            };
+        }
+
+        switch (action)
+        {
+            case "move":
+            case "hover":
+                break;
+            case "double_click":
+                SendMouseFlags(MouseEventLeftDown);
+                SendMouseFlags(MouseEventLeftUp);
+                Thread.Sleep(speedTier == "fastest" ? 15 : 35);
+                SendMouseFlags(MouseEventLeftDown);
+                SendMouseFlags(MouseEventLeftUp);
+                break;
+            case "right_click":
+                SendMouseFlags(MouseEventRightDown);
+                SendMouseFlags(MouseEventRightUp);
+                break;
+            case "middle_click":
+                SendMouseFlags(MouseEventMiddleDown);
+                SendMouseFlags(MouseEventMiddleUp);
+                break;
+            case "drag":
+                SendMouseFlags(MouseEventLeftDown);
+                Thread.Sleep(speedTier == "fastest" ? 15 : 30);
+                NativePoint dragEnd;
+                MoveCursorSmooth(toX, toY, speedTier, detectOverride, out dragEnd);
+                Thread.Sleep(speedTier == "fastest" ? 15 : 30);
+                SendMouseFlags(MouseEventLeftUp);
+                afterMove = dragEnd;
+                break;
+            case "scroll":
+                unchecked
+                {
+                    uint wheelData = (uint)(delta * 120);
+                    SendMouseFlags(horizontal ? MouseEventHWheel : MouseEventWheel, wheelData);
+                }
+                break;
+            default:
+                SendMouseFlags(MouseEventLeftDown);
+                SendMouseFlags(MouseEventLeftUp);
+                break;
+        }
+
+        return new Dictionary<string, object>
+        {
+            { "action", action },
+            { "x", afterMove.X },
+            { "y", afterMove.Y },
+            { "executed", true },
+            { "humanOverride", false },
+            { "doubleEscapeTriggered", PollDoubleEscape(false) }
+        };
+    }
+
+    private static object DesktopTypeAction(Dictionary<string, object> args)
+    {
+        string text = args != null && args.ContainsKey("text") ? (Convert.ToString(args["text"]) ?? "") : "";
+        if (text.Length == 0)
+            throw new ArgumentException("Non-empty 'text' is required for desktop_type.");
+        if (text.Length > 4000)
+            text = text.Substring(0, 4000);
+        string speedTier = args != null && args.ContainsKey("speedTier") ? (Convert.ToString(args["speedTier"]) ?? "normal").ToLowerInvariant() : "normal";
+        int charDelayMs = speedTier == "fastest" ? 0 : (speedTier == "careful" ? 14 : 4);
+        bool pressEnter = args != null && args.ContainsKey("pressEnter") && Convert.ToBoolean(args["pressEnter"]);
+
+        int typed = 0;
+        for (int i = 0; i < text.Length; i++)
+        {
+            if (PollDoubleEscape(false))
+            {
+                return new Dictionary<string, object>
+                {
+                    { "typedChars", typed }, { "executed", false }, { "doubleEscapeTriggered", true }
+                };
+            }
+            char ch = text[i];
+            if (ch == '\r') continue;
+            if (ch == '\n')
+            {
+                SendKeyInput(0x0D, 0, 0);
+                SendKeyInput(0x0D, 0, KeyEventKeyUp);
+            }
+            else if (ch == '\t')
+            {
+                SendKeyInput(0x09, 0, 0);
+                SendKeyInput(0x09, 0, KeyEventKeyUp);
+            }
+            else
+            {
+                SendKeyInput(0, (ushort)ch, KeyEventUnicode);
+                SendKeyInput(0, (ushort)ch, KeyEventUnicode | KeyEventKeyUp);
+            }
+            typed++;
+            if (charDelayMs > 0) Thread.Sleep(charDelayMs);
+        }
+
+        if (pressEnter)
+        {
+            SendKeyInput(0x0D, 0, 0);
+            SendKeyInput(0x0D, 0, KeyEventKeyUp);
+        }
+
+        return new Dictionary<string, object>
+        {
+            { "typedChars", typed },
+            { "pressEnter", pressEnter },
+            { "executed", true },
+            { "doubleEscapeTriggered", PollDoubleEscape(false) }
+        };
+    }
+
+    private static object DesktopKeyAction(Dictionary<string, object> args)
+    {
+        string combo = args != null && args.ContainsKey("key") ? (Convert.ToString(args["key"]) ?? "").Trim() : "";
+        if (string.IsNullOrWhiteSpace(combo))
+            throw new InvalidOperationException("A key or key combination (e.g. Enter, Ctrl+S, Alt+Tab) is required.");
+
+        string[] parts = combo.Split(new[] { '+' }, StringSplitOptions.RemoveEmptyEntries);
+        var modifiers = new List<ushort>();
+        ushort primary = 0;
+        foreach (string rawPart in parts)
+        {
+            string p = rawPart.Trim();
+            int vk;
+            bool isModifier;
+            if (!TryVirtualKey(p, out vk, out isModifier))
+                throw new InvalidOperationException("Unsupported key name: " + rawPart);
+            if (isModifier) modifiers.Add((ushort)vk);
+            else primary = (ushort)vk;
+        }
+        if (primary == 0 && modifiers.Count == 0)
+            throw new InvalidOperationException("No valid keys resolved from: " + combo);
+
+        foreach (ushort mod in modifiers) SendKeyInput(mod, 0, 0);
+        if (primary != 0)
+        {
+            uint ext = IsExtendedVirtualKey(primary) ? KeyEventExtendedKey : 0;
+            SendKeyInput(primary, 0, ext);
+            SendKeyInput(primary, 0, ext | KeyEventKeyUp);
+        }
+        for (int i = modifiers.Count - 1; i >= 0; i--)
+            SendKeyInput(modifiers[i], 0, KeyEventKeyUp);
+
+        return new Dictionary<string, object>
+        {
+            { "key", combo },
+            { "executed", true },
+            { "doubleEscapeTriggered", PollDoubleEscape(false) }
+        };
+    }
+
+    private static bool IsExtendedVirtualKey(ushort vk)
+    {
+        return vk == 0x21 || vk == 0x22 || vk == 0x23 || vk == 0x24 ||
+               vk == 0x25 || vk == 0x26 || vk == 0x27 || vk == 0x28 ||
+               vk == 0x2D || vk == 0x2E || vk == 0x5B || vk == 0x5C;
+    }
+
+    private static object DesktopBatchAction(Dictionary<string, object> args)
+    {
+        var rawSteps = args != null && args.ContainsKey("steps") ? args["steps"] as ArrayList : null;
+        string defaultTier = args != null && args.ContainsKey("speedTier") ? (Convert.ToString(args["speedTier"]) ?? "normal") : "normal";
+        bool detectOverride = args == null || !args.ContainsKey("detectHumanOverride") || Convert.ToBoolean(args["detectHumanOverride"]);
+        if (rawSteps == null || rawSteps.Count == 0)
+            return new Dictionary<string, object> { { "executedCount", 0 }, { "results", new List<object>() }, { "interrupted", false } };
+
+        var results = new List<object>();
+        int executedCount = 0;
+        bool humanOverride = false;
+        bool doubleEsc = false;
+
+        int maxSteps = Math.Min(rawSteps.Count, 12);
+        for (int i = 0; i < maxSteps; i++)
+        {
+            if (PollDoubleEscape(false))
+            {
+                doubleEsc = true;
+                break;
+            }
+            var step = rawSteps[i] as Dictionary<string, object>;
+            if (step == null) continue;
+            string kind = step.ContainsKey("kind") ? (Convert.ToString(step["kind"]) ?? "").ToLowerInvariant() : "";
+            if (!step.ContainsKey("speedTier")) step["speedTier"] = defaultTier;
+            if (!step.ContainsKey("detectHumanOverride")) step["detectHumanOverride"] = detectOverride;
+
+            if (kind == "wait")
+            {
+                int ms = step.ContainsKey("durationMs") ? Math.Max(10, Math.Min(3000, Convert.ToInt32(step["durationMs"]))) : 150;
+                int waited = 0;
+                while (waited < ms)
+                {
+                    if (PollDoubleEscape(false)) { doubleEsc = true; break; }
+                    int chunk = Math.Min(30, ms - waited);
+                    Thread.Sleep(chunk);
+                    waited += chunk;
+                }
+                if (doubleEsc) break;
+                results.Add(new Dictionary<string, object> { { "kind", "wait" }, { "durationMs", ms }, { "executed", true } });
+                executedCount++;
+            }
+            else if (kind == "type")
+            {
+                var r = (Dictionary<string, object>)DesktopTypeAction(step);
+                results.Add(r);
+                if (Convert.ToBoolean(r["doubleEscapeTriggered"])) { doubleEsc = true; break; }
+                executedCount++;
+            }
+            else if (kind == "key")
+            {
+                var r = (Dictionary<string, object>)DesktopKeyAction(step);
+                results.Add(r);
+                if (Convert.ToBoolean(r["doubleEscapeTriggered"])) { doubleEsc = true; break; }
+                executedCount++;
+            }
+            else
+            {
+                if (!step.ContainsKey("action") && kind.Length > 0) step["action"] = kind;
+                var r = (Dictionary<string, object>)DesktopMouseAction(step);
+                results.Add(r);
+                if (Convert.ToBoolean(r["humanOverride"])) { humanOverride = true; break; }
+                if (Convert.ToBoolean(r["doubleEscapeTriggered"])) { doubleEsc = true; break; }
+                executedCount++;
+            }
+        }
+
+        NativePoint endPt;
+        GetCursorPos(out endPt);
+        return new Dictionary<string, object>
+        {
+            { "executedCount", executedCount },
+            { "results", results },
+            { "interrupted", humanOverride || doubleEsc },
+            { "humanOverride", humanOverride },
+            { "doubleEscapeTriggered", doubleEsc },
+            { "cursorX", endPt.X },
+            { "cursorY", endPt.Y }
         };
     }
 

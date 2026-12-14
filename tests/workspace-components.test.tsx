@@ -128,17 +128,18 @@ describe('conversation-first Workspace controls', () => {
     expect(rendered.querySelector('[aria-label="Workspace navigation"]')).not.toBeNull();
     expect(rendered.querySelector('[aria-label="Pixel sections"]')).toBeNull();
 
-    // Consolidated main navigation: Projects, Library, Pixel Board, Running Tasks + New Chat + Settings
-    const navLabels = [...rendered.querySelectorAll('[aria-label="Workspace navigation"] button')].map((b) => b.getAttribute('aria-label'));
-    expect(navLabels).toEqual(['Projects', 'Library', 'Pixel Board', 'Running Tasks']);
+    // Primary sidebar navigation includes Chat, Skydive, Bots & Agents, Schedules, Terminal, Capabilities
+    const navLabels = [...rendered.querySelectorAll('[aria-label="Workspace navigation"] button')]
+      .map((b) => b.getAttribute('aria-label'))
+      .filter((label): label is string => Boolean(label));
+    expect(navLabels).toEqual(['Chat', 'Skydive', 'Bots & Agents', 'Schedules', 'Terminal', 'Capabilities']);
     expect(navLabels).not.toContain('Conversations');
     expect(navLabels).not.toContain('Memory');
-    expect(navLabels).not.toContain('Tools');
-    expect(navLabels).not.toContain('Plugins');
-    expect(navLabels).not.toContain('Skills & Routines');
 
     act(() => [...rendered.querySelectorAll('button')].find((button) => button.textContent?.includes('New Chat'))?.click());
     expect(onNewChat).toHaveBeenCalledOnce();
+    // Expand the collapsible "More" section to access secondary power-user destinations
+    act(() => [...rendered.querySelectorAll('button')].find((button) => button.textContent?.includes('More'))?.click());
     act(() => [...rendered.querySelectorAll('button')].find((button) => button.textContent?.includes('Running Tasks'))?.click());
     expect(onViewChange).toHaveBeenCalledWith('tasks');
     act(() => [...rendered.querySelectorAll('button')].find((button) => button.textContent?.includes('Pixel Board'))?.click());

@@ -2,7 +2,6 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import yaml from 'js-yaml';
-import { UUID } from 'builder-util-runtime';
 import {
   APP_NAME,
   LEGACY_APP_NAMES,
@@ -16,7 +15,7 @@ import type { MigrationFileSystem } from '../src/main/startup/user-data';
 const root = process.cwd();
 
 /* ------------------------------------------------------------------ *
- * Packaging configuration
+ * Packaging configuration (direct unpacked desktop app, no installer)
  * ------------------------------------------------------------------ */
 
 interface BuilderConfig {
@@ -24,20 +23,10 @@ interface BuilderConfig {
   productName: string;
   win: {
     executableName?: string;
-    artifactName?: string;
     target: Array<{ target: string; arch: string[] } | string>;
   };
-  nsis: {
-    guid?: string;
-    include?: string;
-    artifactName?: string;
-    deleteAppDataOnUninstall?: boolean;
-    perMachine?: boolean;
-    oneClick?: boolean;
-    shortcutName?: string;
-    uninstallDisplayName?: string;
-  };
-  portable: { artifactName?: string };
+  nsis?: unknown;
+  portable?: unknown;
   files: string[];
   extraResources: Array<{ from: string; to: string }>;
 }
@@ -46,55 +35,30 @@ function loadConfig(): BuilderConfig {
   return yaml.load(readFileSync(join(root, 'electron-builder.yml'), 'utf8')) as BuilderConfig;
 }
 
-/** electron-builder derives the uninstall GUID like this (NsisTarget.js:261). */
-const ELECTRON_BUILDER_NS_UUID = UUID.parse('50e065bc-3134-11e6-9bab-38c9862bdaf3');
-
 describe('packaging identity', () => {
   const config = loadConfig();
 
-  it('keeps the Cyps appId so Pixel upgrades in place instead of installing beside it', () => {
+  it('keeps the stable appId and Pixel product identity', () => {
     expect(config.appId).toBe('com.cyps.companion');
-  });
-
-  it('pins the uninstall GUID to the value Cyps 0.1.0 registered', () => {
-    const derived = UUID.v5(config.appId, ELECTRON_BUILDER_NS_UUID);
-    expect(derived).toBe('a5745318-c98a-51f9-87f5-f1c32713b276');
-    // Pinned explicitly so a future appId edit cannot silently orphan the old
-    // uninstall entry.
-    expect(config.nsis.guid).toBe(derived);
-  });
-
-  it('presents the Pixel product name while the identity stays stable', () => {
     expect(config.productName).toBe('Pixel');
     expect(config.win.executableName).toBe('Pixel');
-    expect(config.nsis.shortcutName).toBe('Pixel');
-    expect(config.nsis.uninstallDisplayName).toBe('Pixel');
   });
 
-  it('installs per-user and never destroys application data', () => {
-    expect(config.nsis.perMachine).toBe(false);
-    expect(config.nsis.oneClick).toBe(false);
-    expect(config.nsis.deleteAppDataOnUninstall).toBe(false);
-  });
-
-  it('ships all three distribution formats', () => {
+  it('builds ONLY the direct unpacked desktop app (no NSIS installer or self-extracting wrapper)', () => {
     const targets = config.win.target.map((entry) =>
       typeof entry === 'string' ? entry : entry.target,
     );
-    expect(targets).toContain('nsis');
-    expect(targets).toContain('portable');
-    expect(targets).toContain('zip');
+    expect(targets).toEqual(['dir']);
+    expect(targets).not.toContain('nsis');
+    expect(targets).not.toContain('portable');
+    expect(targets).not.toContain('zip');
+    expect(config.nsis).toBeUndefined();
+    expect(config.portable).toBeUndefined();
   });
 
-  it('names the artifacts after the product', () => {
-    expect(config.nsis.artifactName).toBe('Pixel-Setup-${version}.${ext}');
-    expect(config.portable.artifactName).toBe('Pixel-Portable-${version}.${ext}');
-    expect(config.win.artifactName).toBe('Pixel-Windows-Unpacked-${version}.${ext}');
-  });
-
-  it('references an installer customisation script that exists', () => {
-    expect(config.nsis.include).toBe('build/installer.nsh');
-    expect(existsSync(join(root, 'build', 'installer.nsh'))).toBe(true);
+  it('has removed all legacy NSIS installer scripts', () => {
+    expect(existsSync(join(root, 'build', 'installer.nsh'))).toBe(false);
+    expect(existsSync(join(root, 'build', 'dir-check.nsh'))).toBe(false);
   });
 
   it('still ships only compiled output', () => {
@@ -106,30 +70,17 @@ describe('packaging identity', () => {
     expect(config.files).toContain('!**/.local-browsers/**');
   });
 
-  it('packages the supervised voice runtime separately from optional model data', () => {
+  it('bundles PixelNative.exe, standalone Python runtime, agent service, and optional voice runtime', () => {
     expect(config.extraResources).toEqual(expect.arrayContaining([
+      expect.objectContaining({ from: 'native/bin/PixelNative.exe', to: 'native/PixelNative.exe' }),
+      expect.objectContaining({ from: 'python/runtime', to: 'python-runtime' }),
+      expect.objectContaining({ from: 'python/agent_service.py', to: 'python/agent_service.py' }),
       expect.objectContaining({ from: 'python/dist/PixelVoiceWorker', to: 'voice-runtime' }),
     ]));
+    expect(existsSync(join(root, 'scripts', 'build-app.ps1'))).toBe(true);
+    expect(existsSync(join(root, 'scripts', 'build-python-runtime.ps1'))).toBe(true);
     expect(existsSync(join(root, 'scripts', 'build-voice-worker.ps1'))).toBe(true);
     expect(existsSync(join(root, 'python', 'VOICE_RUNTIME_NOTICES.md'))).toBe(true);
-  });
-});
-
-describe('Windows NSIS provisioning', () => {
-  const workflow = readFileSync(join(root, '.github', 'workflows', 'windows-ci.yml'), 'utf8');
-
-  it('rediscovers makensis after Chocolatey reports success before attempting fallback', () => {
-    const rediscovery = workflow.indexOf('# Chocolatey can exit successfully after installing NSIS');
-    const fallback = workflow.indexOf("$fallbackVersion = '3.11'", rediscovery);
-    expect(rediscovery).toBeGreaterThanOrEqual(0);
-    expect(fallback).toBeGreaterThan(rediscovery);
-    expect(workflow.slice(rediscovery, fallback)).toContain("Join-Path $candidate 'makensis.exe'");
-    expect(workflow.slice(rediscovery, fallback)).toContain('Test-Path -LiteralPath $exe');
-  });
-
-  it('keeps SHA-256 validation on the official fallback installer', () => {
-    expect(workflow).toContain("$actualHash = (Get-FileHash -LiteralPath $fallbackPath -Algorithm SHA256).Hash.ToLowerInvariant()");
-    expect(workflow).toContain('if ($actualHash -ne $expectedHash)');
   });
 });
 
@@ -142,23 +93,20 @@ describe('package.json', () => {
     scripts: Record<string, string>;
   };
 
-  it('is renamed to Pixel', () => {
+  it('is named Pixel and points at the compiled main bundle', () => {
     expect(pkg.name).toBe('pixel');
     expect(pkg.productName).toBe('Pixel');
-  });
-
-  it('uses the next version after the Cyps build', () => {
     expect(pkg.version).toBe('0.2.1');
-  });
-
-  it('still points at the compiled main bundle', () => {
     expect(pkg.main).toBe('dist/main/main/main.js');
   });
 
-  it('builds the self-contained voice worker for both Windows distribution commands', () => {
-    expect(pkg.scripts.pack).toContain('build:voice-worker');
-    expect(pkg.scripts.dist).toContain('npm run pack');
-    expect(pkg.scripts.dist).toContain('electron-builder --win --publish never');
+  it('builds the direct desktop app in place with no installer scripts', () => {
+    expect(pkg.scripts['build:app']).toContain('scripts/build-app.ps1');
+    expect(pkg.scripts.pack).toContain('scripts/build-app.ps1');
+    expect(pkg.scripts.dist).toContain('scripts/build-app.ps1');
+    expect(pkg.scripts['dist:with-voice']).toContain('-WithVoice');
+    expect(pkg.scripts['diagnose:installer']).toBeUndefined();
+    expect(pkg.scripts['repair:install']).toBeUndefined();
   });
 
   it('uses PowerShell-safe Python probes and a deterministic Node smoke test for the frozen runtime', () => {
@@ -173,40 +121,6 @@ describe('package.json', () => {
     expect(harness).toContain('onnxCpuProvider');
     expect(harness).toContain('espeakReady');
     expect(harness).toContain('frameHex');
-  });
-});
-
-/* ------------------------------------------------------------------ *
- * Installer script safety
- * ------------------------------------------------------------------ */
-
-describe('installer.nsh', () => {
-  const script = readFileSync(join(root, 'build', 'installer.nsh'), 'utf8');
-
-
-
-
-
-  it('never deletes user data or application data directories', () => {
-    expect(script).not.toMatch(/RMDir\s+\/r/i);
-    expect(script).not.toContain('$APPDATA');
-    expect(script).not.toContain('deleteAppData');
-  });
-
-
-  it('only removes legacy shortcuts and the legacy executable on upgrade', () => {
-    expect(script).toContain('Delete "$DESKTOP\\Cyps.lnk"');
-    expect(script).toContain('Delete "$INSTDIR\\Cyps.exe"');
-    const deletes = script
-      .split('\n')
-      .map((line) => line.trim())
-      .filter((line) => line.startsWith('Delete '));
-    expect(deletes.length).toBeGreaterThan(0);
-    for (const directive of deletes) {
-      // Upgrades may remove the old Cyps shortcut/executable, plus the temporary
-      // writability probe. Nothing else may be deleted.
-      expect(directive).toMatch(/Cyps\.lnk|Cyps\.exe|pixel-write-test/);
-    }
   });
 });
 

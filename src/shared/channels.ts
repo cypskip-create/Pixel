@@ -237,6 +237,16 @@ export const CHANNELS = {
   drawingMapCoord: 'drawing:mapCoord',
   drawingUpdate: 'drawing:update',
 
+  skydiveStart: 'skydive:start',
+  skydiveStop: 'skydive:stop',
+  skydivePause: 'skydive:pause',
+  skydiveResume: 'skydive:resume',
+  skydiveSteer: 'skydive:steer',
+  skydiveSetSpeed: 'skydive:setSpeed',
+  skydiveStatus: 'skydive:status',
+  skydiveConfirmSafety: 'skydive:confirmSafety',
+  skydiveUpdate: 'skydive:update',
+
   appGetVersion: 'app:getVersion',
   appQuit: 'app:quit',
 

@@ -61,6 +61,7 @@ import { ToolExecutors } from './agent/executors';
 import { PermissionGrantStore } from './agent/permissionStore';
 import { BrowserSession, BrowserSessionManager, validateBrowserUploadFile } from './agent/browser';
 import { ComputerUseController } from './agent/computerUse';
+import { SkydiveSessionController } from './agent/skydiveSession';
 import { ContinuousVoiceController, exchangeGptLiveSdpOffer } from './voice/conversationMode';
 import type { ProviderId } from '../shared/types';
 import { JsonlAuditSink } from './agent/auditStore';
@@ -77,7 +78,7 @@ import { DocumentTools, DOCUMENT_TOOL_DEFINITIONS } from './documents/toolset';
 import { FileTools, FILE_TOOL_DEFINITIONS } from './files/toolset';
 import { GitTools, GIT_TOOL_DEFINITIONS } from './git/toolset';
 import { PythonWorker } from './services/python-worker';
-import { PythonAgentBridge } from './services/pythonAgentBridge';
+import { PythonAgentBridge, resolvePythonAgentRuntimePaths } from './services/pythonAgentBridge';
 import {
   DEFAULT_ACTIVE_PROFILE,
   applyProfileProviderOverride,
@@ -127,7 +128,7 @@ import { redactTaskText } from './tasks/schema';
 import { createSearchUrl, MAX_SEARCH_QUERY_LENGTH } from '../shared/browserSearch';
 import { safeExternalHttpUrl } from '../shared/externalUrl';
 import { claimPushToTalkEnd } from '../shared/companion/pushToTalkSession';
-import { isCursorIpcChannelAllowed } from './windowPolicy';
+import { isCursorIpcChannelAllowed, isGuidanceIpcChannelAllowed } from './windowPolicy';
 import { PixelBoardService } from './board/service';
 import type { BoardFileFormat } from './board/service';
 import { BOARD_TOOL_DEFINITIONS } from './board/tools';
@@ -208,13 +209,15 @@ export async function registerIpcHandlers(context: IpcContext): Promise<{
     channel: string,
     listener: (event: IpcMainInvokeEvent, ...args: any[]) => unknown,
   ): void => {
-    if (isCursorIpcChannelAllowed(channel)) {
+    if (isCursorIpcChannelAllowed(channel) || isGuidanceIpcChannelAllowed(channel)) {
       ipcMain.removeHandler(channel);
       ipcMain.handle(channel, (event, ...args) => {
         const trustedApplication = windows.isTrustedApplicationSender(event.sender, event.senderFrame);
         const trustedCursorRequest = isCursorIpcChannelAllowed(channel) &&
           windows.isTrustedCursorApplicationSender(event.sender, event.senderFrame);
-        if (!trustedApplication && !trustedCursorRequest) {
+        const trustedGuidanceRequest = isGuidanceIpcChannelAllowed(channel) &&
+          windows.isTrustedGuidanceApplicationSender(event.sender, event.senderFrame);
+        if (!trustedApplication && !trustedCursorRequest && !trustedGuidanceRequest) {
           throw new Error('This Pixel IPC request came from an untrusted renderer.');
         }
         return listener(event, ...args);
@@ -236,12 +239,22 @@ export async function registerIpcHandlers(context: IpcContext): Promise<{
     join(app.getPath('userData'), 'voice-models'),
     (progress) => context.sendToRenderer(CHANNELS.voiceModelsProgress, progress),
   );
+  const bundledVoiceWorkerPath = join(process.resourcesPath, 'voice-runtime', 'PixelVoiceWorker.exe');
+  const hasBundledVoiceWorker = existsSync(bundledVoiceWorkerPath);
+  const bundledPythonPaths = resolvePythonAgentRuntimePaths({
+    isPackaged: app.isPackaged,
+    resourcesPath: process.resourcesPath,
+    appPath: app.getAppPath(),
+    envPython: process.env.PIXEL_PYTHON,
+  });
   const pythonWorker = new PythonWorker({
-    pythonPath: app.isPackaged ? undefined : join(app.getAppPath(), '.venv-voice-dev', 'Scripts', 'python.exe'),
-    workerRoot: join(app.getAppPath(), 'python'),
+    pythonPath: app.isPackaged
+      ? (hasBundledVoiceWorker ? undefined : bundledPythonPaths.pythonExecutable)
+      : join(app.getAppPath(), '.venv-voice-dev', 'Scripts', 'python.exe'),
+    workerRoot: app.isPackaged ? bundledPythonPaths.pythonRoot : join(app.getAppPath(), 'python'),
     modelRoot: join(app.getPath('userData'), 'voice-models'),
-    packagedWorkerPath: join(process.resourcesPath, 'voice-runtime', 'PixelVoiceWorker.exe'),
-    requirePackagedWorker: app.isPackaged,
+    packagedWorkerPath: bundledVoiceWorkerPath,
+    requirePackagedWorker: app.isPackaged && hasBundledVoiceWorker,
     onLog: (line) => boot.info(line),
   });
   const documentIndex = new DocumentIndex(database, pythonWorker);
@@ -662,6 +675,7 @@ export async function registerIpcHandlers(context: IpcContext): Promise<{
       windows.clearVisualGuidance();
       windows.clearScreenDrawing();
       void pythonAgentBridge.drawingEmergencyStop().catch(() => undefined);
+      void skydive.stop('Stopped by Emergency Stop').catch(() => undefined);
       return wasRunning;
     },
     killChildren: () => {
@@ -737,20 +751,26 @@ export async function registerIpcHandlers(context: IpcContext): Promise<{
   });
 
   /**
-   * Vision analysis for the analyze_screen tool. Uses the vision-capable model
-   * for a single, cheap, non-streaming turn.
+   * Vision analysis for the analyze_screen tool. Automatically uses the active
+   * configured provider (or first vision-capable fallback) with its encrypted key.
    */
   const describeImage = async (
     image: { dataUrl: string; mimeType: 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif'; width: number; height: number; source: 'screenshot' | 'upload'; label?: string },
     question: string,
     signal?: AbortSignal,
   ): Promise<string> => {
-    const key = settings.getApiKey();
-    if (!key) throw new Error('No API key is configured.');
+    const providerSettings = settings.get().provider;
+    const chain = resolveProviderChain(providerSettings, providerSettings.primaryModel);
+    const chosen = chain[0];
+    const activeProviderId = chosen?.provider ?? providerSettings.provider;
+    const key = settings.getProviderApiKey(activeProviderId) ?? settings.getApiKey();
+    if (!key && activeProviderId !== 'ollama') {
+      throw new Error(`No API key is configured for ${activeProviderId}.`);
+    }
 
     const result = await provider.generate({
       requestId: `vision_${Date.now().toString(36)}`,
-      model: VISION_MODEL,
+      model: chosen?.model || VISION_MODEL,
       messages: [
         {
           id: 'vision_user',
@@ -845,7 +865,14 @@ export async function registerIpcHandlers(context: IpcContext): Promise<{
     },
     describeImage,
     showVisualGuidance: (request) => windows.showVisualGuidance(request),
-    clearVisualGuidance: (selector) => windows.clearVisualGuidance(selector),
+    clearVisualGuidance: (selector) => {
+      windows.clearVisualGuidance(selector);
+      if (!selector) {
+        windows.clearScreenDrawing();
+        void pythonAgentBridge.drawingClear().catch(() => undefined);
+      }
+    },
+    publishScreenDrawing: (snapshot) => windows.publishScreenDrawing(snapshot),
     onPluginHealth: (pluginId, error) => pluginStore.recordHealth(pluginId, error),
     getPluginSetting: (pluginId, key) => pluginStore.getSetting(pluginId, key),
     getGitHubToken: () => settings.getGitHubToken(),
@@ -866,11 +893,67 @@ export async function registerIpcHandlers(context: IpcContext): Promise<{
   });
 
   const pythonAgentBridge = new PythonAgentBridge({
+    pythonExecutable: bundledPythonPaths.pythonExecutable,
+    scriptPath: bundledPythonPaths.scriptPath,
     ownershipPath: join(app.getPath('userData'), 'runtime', 'python-agent-owner.json'),
     crashLogPath: join(app.getPath('userData'), 'logs', 'python-agent-crash.log'),
     pluginDataDir: join(app.getPath('userData'), 'python-plugins'),
     gatewayDataDir: join(app.getPath('userData'), 'gateway'),
     workspaceDataDir: join(app.getPath('userData'), 'workspace-stage9'),
+  });
+
+  pythonAgentBridge.setGatewayToolHandler(async (toolReq) => {
+    if (emergency.isStopped()) {
+      return { ok: false, denied: true, content: 'Emergency Stop is active.' };
+    }
+    const def = toolRegistry.get(toolReq.name);
+    if (!def) {
+      return { ok: false, denied: true, content: `Unknown tool "${toolReq.name}".` };
+    }
+    if (def.changesState || def.risk === 'high' || def.risk === 'critical') {
+      return { ok: false, denied: true, content: `Remote gateway turns cannot run mutating or high-risk tool "${toolReq.name}" without desktop approval.` };
+    }
+    const validation = toolRegistry.validateArgs(toolReq.name, toolReq.args);
+    if (!validation.ok) {
+      return { ok: false, denied: true, content: validation.message };
+    }
+    const res = await executors.run(toolReq.name, toolReq.args, undefined, {
+      taskId: toolReq.requestId,
+      ownerId: toolReq.requestId,
+      projectId: projectId(),
+    });
+    return { ok: res.ok, content: res.content };
+  });
+
+  const skydive = new SkydiveSessionController({
+    bridge: pythonAgentBridge,
+    nativeHelper,
+    getProviderPayload: () => {
+      const effectiveSettings = applyProfileProviderOverride(settings.get().provider, undefined, undefined);
+      const chain = resolveProviderChain(effectiveSettings, effectiveSettings.primaryModel);
+      const primary = chain[0]!;
+      const fallbacks = chain.slice(1).map((fb) => ({
+        provider: fb.provider,
+        model: fb.model,
+        baseUrl: fb.baseUrl,
+        apiKey: settings.getProviderApiKey(fb.provider),
+      }));
+      return {
+        provider: primary.provider,
+        model: primary.model,
+        baseUrl: primary.baseUrl,
+        apiKey: settings.getProviderApiKey(primary.provider),
+        ...(fallbacks.length > 0 ? { fallbacks } : {}),
+      };
+    },
+    isEmergencyStopped: () => emergency.isStopped(),
+    publishDrawing: (snap) => windows.publishScreenDrawing(snap),
+    clearDrawing: () => windows.clearScreenDrawing(),
+    onUpdate: (snap) => {
+      context.sendToRenderer(CHANNELS.skydiveUpdate, snap);
+      windows.sendToGuidance(CHANNELS.skydiveUpdate, snap);
+    },
+    onAudit: (summary, detail, outcome = 'ok') => audit.record('tool', summary, outcome, detail),
   });
 
   const pythonRunner = new PythonAgentRunner({
@@ -1893,14 +1976,17 @@ export async function registerIpcHandlers(context: IpcContext): Promise<{
     permissions.activeGrants(),
   );
 
-  registerHandler(CHANNELS.permissionsRevokeGrant, (_event, grantId: string): boolean =>
-    typeof grantId === 'string' && grantId.length <= 160 && permissions.revokeGrant(grantId),
-  );
+  registerHandler(CHANNELS.permissionsRevokeGrant, (_event, grantId: string): boolean => {
+    if (typeof grantId !== 'string' || grantId.length > 160) return false;
+    void pythonAgentBridge.permissionsRevokeGrant(grantId).catch(() => undefined);
+    return permissions.revokeGrant(grantId);
+  });
 
   registerHandler(CHANNELS.permissionsClearExpired, (): number => permissions.clearExpiredGrants());
 
   registerHandler(CHANNELS.permissionsRevokeAll, (): number => {
     const count = permissions.revokeAll();
+    void pythonAgentBridge.permissionsClearGrants().catch(() => undefined);
     audit.record('permission', 'All permissions revoked', 'ok', `${count} grant(s)`);
     return count;
   });
@@ -2482,7 +2568,7 @@ export async function registerIpcHandlers(context: IpcContext): Promise<{
       app.getPath('documents'),
       app.getPath('desktop'),
       app.getPath('downloads'),
-      process.cwd(),
+      ...(app.isPackaged ? [] : [process.cwd()]),
     ];
     return validateArtifactPath(filePath, allowedRoots);
   };
@@ -2578,6 +2664,28 @@ export async function registerIpcHandlers(context: IpcContext): Promise<{
   });
   registerHandler(CHANNELS.drawingMapCoord, async (_event, input: Record<string, unknown>) =>
     pythonAgentBridge.drawingMapCoord(input && typeof input === 'object' ? input : {}),
+  );
+
+  // Skydive real-time desktop control & live HUD IPCs
+  registerHandler(CHANNELS.skydiveStart, async (_event, input: { goal?: string; speedTier?: import('../shared/types').SkydiveSpeedTier }) =>
+    skydive.start(typeof input?.goal === 'string' ? input.goal : '', input?.speedTier ?? 'normal'),
+  );
+  registerHandler(CHANNELS.skydiveStop, async (_event, reason?: string) =>
+    skydive.stop(typeof reason === 'string' && reason.trim() ? reason : 'Stopped by user'),
+  );
+  registerHandler(CHANNELS.skydivePause, async (_event, reason?: string) =>
+    skydive.pause(typeof reason === 'string' && reason.trim() ? reason : 'Paused — You have control'),
+  );
+  registerHandler(CHANNELS.skydiveResume, async () => skydive.resume());
+  registerHandler(CHANNELS.skydiveSteer, async (_event, instruction: string) =>
+    skydive.steer(typeof instruction === 'string' ? instruction : ''),
+  );
+  registerHandler(CHANNELS.skydiveSetSpeed, async (_event, speedTier: import('../shared/types').SkydiveSpeedTier) =>
+    skydive.setSpeed(speedTier),
+  );
+  registerHandler(CHANNELS.skydiveStatus, async () => skydive.status());
+  registerHandler(CHANNELS.skydiveConfirmSafety, async (_event, approved: boolean) =>
+    skydive.confirmSafety(Boolean(approved)),
   );
 
   registerHandler(CHANNELS.voiceContinuousStart, () => {

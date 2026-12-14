@@ -27,7 +27,7 @@ describe('floating companion appearance', () => {
     expect(windows).not.toContain("backgroundMaterial: 'acrylic'");
     expect(windows).not.toContain("backgroundMaterial: 'mica'");
     expect(windows.match(/backgroundMaterial: 'none'/g)).toHaveLength(3);
-    expect(windows).toContain("backgroundColor: '#1b1b1b'");
+    expect(windows).toContain("backgroundColor: '#0a0b0e'");
     expect(windows).toContain("backgroundColor: '#0d0d0d'");
   });
 });

@@ -54,12 +54,12 @@ class AuxiliaryClient:
         )
         ev = threading.Event()
         result = stream_provider(
-            config=run_cfg,
-            messages=messages,
-            tools=[],
+            run_cfg,
+            messages,
+            [],
             cancel_event=ev,
-            emit=lambda _: None,
-            request_id="aux",
+            on_delta=lambda _: None,
+            on_reasoning=lambda _: None,
         )
         return str(result.content or "").strip()
 

@@ -24,10 +24,12 @@ import type { NativeHelper, UiElement, WindowInfo } from '../services/nativeHelp
 export type ComputerUseAction =
   | 'list_windows'
   | 'capture'
+  | 'fast_capture'
   | 'click'
   | 'double_click'
   | 'right_click'
   | 'middle_click'
+  | 'move'
   | 'drag'
   | 'type'
   | 'set_value'
@@ -35,7 +37,8 @@ export type ComputerUseAction =
   | 'scroll'
   | 'focus_window'
   | 'wait'
-  | 'verify';
+  | 'verify'
+  | 'batch';
 
 export type ComputerUseCaptureMode = 'som' | 'vision' | 'ax';
 
@@ -71,11 +74,20 @@ export interface ComputerUseRequest {
   snapshotId?: string;
   element?: number;
   targetElement?: number;
+  x?: number;
+  y?: number;
+  toX?: number;
+  toY?: number;
+  delta?: number;
+  horizontal?: boolean;
   text?: string;
+  pressEnter?: boolean;
   key?: string;
   direction?: 'up' | 'down';
   durationMs?: number;
   expected?: string;
+  speedTier?: 'careful' | 'normal' | 'fastest';
+  steps?: Array<Record<string, unknown>>;
   /** Trusted runtime scope (conversation/project/task). Set by ToolExecutors, never model args. */
   scopeKey?: string;
 }
@@ -219,13 +231,48 @@ export class ComputerUseController {
       };
     }
 
+    if (req.action === 'fast_capture') {
+      if (!helper) {
+        return { ok: false, action: 'fast_capture', interactionMode: 'read_only', content: 'Windows native helper is unavailable.' };
+      }
+      const cap = await helper.call('capture_screen_fast', {
+        maxWidth: 1366,
+        maxHeight: 768,
+        quality: 78,
+        format: 'jpeg',
+      });
+      const image: ImageAttachment = {
+        dataUrl: `data:${cap.format};base64,${cap.base64}`,
+        mimeType: cap.format,
+        width: cap.width,
+        height: cap.height,
+        source: 'screenshot',
+        label: `Desktop (${cap.screenWidth}x${cap.screenHeight} -> ${cap.width}x${cap.height})`,
+      };
+      return {
+        ok: true,
+        action: 'fast_capture',
+        interactionMode: 'read_only',
+        content: `Fast-captured desktop ${cap.screenWidth}x${cap.screenHeight} (scaled ${cap.width}x${cap.height}, cursor at ${cap.cursorX},${cap.cursorY}, hash=${cap.frameHash}).`,
+        image,
+        detail: { fastCapture: cap },
+      };
+    }
+
     if (req.action === 'capture') {
       if (!helper) {
         return { ok: false, action: 'capture', interactionMode: 'read_only', content: 'Windows UIA helper is unavailable.' };
       }
       const mode: ComputerUseCaptureMode = req.mode ?? settings?.captureMode ?? 'som';
-      const fg = await helper.lastExternalForegroundWindow();
-      const targetWin = 'window' in fg ? fg.window : null;
+      let targetWin: WindowInfo | null = null;
+      if (req.windowId) {
+        const listed = await helper.listExternalWindows();
+        targetWin = listed.windows.find((w) => w.windowId === req.windowId) ?? null;
+      }
+      if (!targetWin) {
+        const fg = await helper.lastExternalForegroundWindow();
+        targetWin = 'window' in fg ? fg.window : null;
+      }
       if (!targetWin) {
         return { ok: false, action: 'capture', interactionMode: 'read_only', content: 'No target external window is available to capture.' };
       }
@@ -332,88 +379,194 @@ export class ComputerUseController {
     }
 
     if (req.action === 'set_value' || req.action === 'type') {
-      if (typeof req.element !== 'number') {
-        return { ok: false, action: req.action, interactionMode: 'background_uia', content: 'An explicit element index from capture is required.' };
-      }
-      const resolved = this.resolveElement(req.element, req.windowId, scope, req.snapshotId);
-      if (!resolved.ok) {
-        return { ok: false, action: req.action, interactionMode: 'background_uia', content: resolved.error };
-      }
       if (!helper) {
         return { ok: false, action: req.action, interactionMode: 'background_uia', content: 'Windows UIA helper is unavailable.' };
       }
-      await helper.call('set_element_value', {
-        targetWindowId: resolved.snapshot.windowId,
-        expectedWindowTitle: resolved.snapshot.windowTitle,
-        expectedProcessId: resolved.snapshot.processId,
-        expectedProcessName: resolved.snapshot.processName,
-        selector: resolved.ref.automationId || resolved.ref.name,
-        role: resolved.ref.controlType,
-        value: req.text ?? '',
+      if (typeof req.element === 'number') {
+        const resolved = this.resolveElement(req.element, req.windowId, scope, req.snapshotId);
+        if (!resolved.ok) {
+          return { ok: false, action: req.action, interactionMode: 'background_uia', content: resolved.error };
+        }
+        try {
+          await helper.call('set_element_value', {
+            targetWindowId: resolved.snapshot.windowId,
+            expectedWindowTitle: resolved.snapshot.windowTitle,
+            expectedProcessId: resolved.snapshot.processId,
+            expectedProcessName: resolved.snapshot.processName,
+            selector: resolved.ref.automationId || resolved.ref.name,
+            role: resolved.ref.controlType,
+            value: req.text ?? '',
+          });
+          return {
+            ok: true,
+            action: req.action,
+            interactionMode: 'background_uia',
+            content: `Set value on element [${resolved.ref.index}] "${resolved.ref.name}" via background UIA ValuePattern.`,
+          };
+        } catch (uiaErr) {
+          if (settings?.allowForegroundFallback === true && resolved.ref.bounds && (req.text ?? '').length > 0) {
+            const cx = Math.round(resolved.ref.bounds.x + resolved.ref.bounds.width / 2);
+            const cy = Math.round(resolved.ref.bounds.y + resolved.ref.bounds.height / 2);
+            await helper.call('desktop_mouse', { action: 'click', x: cx, y: cy, speedTier: req.speedTier ?? 'normal' });
+            const typed = await helper.call('desktop_type', {
+              text: req.text ?? '',
+              speedTier: req.speedTier ?? 'normal',
+              pressEnter: req.pressEnter === true,
+            });
+            return {
+              ok: typed.executed,
+              action: req.action,
+              interactionMode: 'foreground_approved',
+              content: `Typed ${typed.typedChars} char(s) into element [${resolved.ref.index}] "${resolved.ref.name}" via SendInput fallback.`,
+            };
+          }
+          throw uiaErr;
+        }
+      }
+      // Direct Unicode typing into the focused field when foreground fallback is enabled.
+      if (settings?.allowForegroundFallback !== true) {
+        return {
+          ok: false,
+          action: req.action,
+          interactionMode: 'foreground_required',
+          content: 'An explicit element index is required in background mode, or enable "Allow foreground fallback" to type directly.',
+        };
+      }
+      if (typeof req.x === 'number' && typeof req.y === 'number') {
+        await helper.call('desktop_mouse', { action: 'click', x: Math.round(req.x), y: Math.round(req.y), speedTier: req.speedTier ?? 'normal' });
+      }
+      const typed = await helper.call('desktop_type', {
+        text: req.text ?? '',
+        speedTier: req.speedTier ?? 'normal',
+        pressEnter: req.pressEnter === true,
       });
       return {
-        ok: true,
+        ok: typed.executed,
         action: req.action,
-        interactionMode: 'background_uia',
-        content: `Set value on element [${resolved.ref.index}] "${resolved.ref.name}" via background UIA ValuePattern.`,
+        interactionMode: 'foreground_approved',
+        content: `Typed ${typed.typedChars} character(s) via desktop Unicode SendInput.`,
       };
     }
 
     if (req.action === 'click') {
-      if (typeof req.element !== 'number') {
-        return { ok: false, action: 'click', interactionMode: 'background_uia', content: 'An explicit element index from capture is required.' };
-      }
-      const resolved = this.resolveElement(req.element, req.windowId, scope, req.snapshotId);
-      if (!resolved.ok) {
-        return { ok: false, action: 'click', interactionMode: 'background_uia', content: resolved.error };
-      }
       if (!helper) {
         return { ok: false, action: 'click', interactionMode: 'background_uia', content: 'Windows UIA helper is unavailable.' };
       }
-      await helper.call('control_element', {
-        targetWindowId: resolved.snapshot.windowId,
-        expectedWindowTitle: resolved.snapshot.windowTitle,
-        expectedProcessId: resolved.snapshot.processId,
-        expectedProcessName: resolved.snapshot.processName,
-        selector: resolved.ref.automationId || resolved.ref.name,
-        role: resolved.ref.controlType,
-        action: 'select',
-      });
-      return {
-        ok: true,
-        action: 'click',
-        interactionMode: 'background_uia',
-        content: `Clicked/selected element [${resolved.ref.index}] "${resolved.ref.name}" in ${resolved.snapshot.windowTitle} via background UIA.`,
-      };
+      if (typeof req.element === 'number') {
+        const resolved = this.resolveElement(req.element, req.windowId, scope, req.snapshotId);
+        if (!resolved.ok) {
+          return { ok: false, action: 'click', interactionMode: 'background_uia', content: resolved.error };
+        }
+        try {
+          await helper.call('control_element', {
+            targetWindowId: resolved.snapshot.windowId,
+            expectedWindowTitle: resolved.snapshot.windowTitle,
+            expectedProcessId: resolved.snapshot.processId,
+            expectedProcessName: resolved.snapshot.processName,
+            selector: resolved.ref.automationId || resolved.ref.name,
+            role: resolved.ref.controlType,
+            action: 'select',
+          });
+          return {
+            ok: true,
+            action: 'click',
+            interactionMode: 'background_uia',
+            content: `Clicked/selected element [${resolved.ref.index}] "${resolved.ref.name}" in ${resolved.snapshot.windowTitle} via background UIA.`,
+          };
+        } catch (selectErr) {
+          // Standard buttons & links don't expose SelectionItemPattern; try Toggle or foreground click!
+          if (settings?.allowForegroundFallback === true && resolved.ref.bounds) {
+            const cx = Math.round(resolved.ref.bounds.x + resolved.ref.bounds.width / 2);
+            const cy = Math.round(resolved.ref.bounds.y + resolved.ref.bounds.height / 2);
+            const res = await helper.call('desktop_mouse', {
+              action: 'click',
+              x: cx,
+              y: cy,
+              speedTier: req.speedTier ?? 'normal',
+            });
+            return {
+              ok: res.executed,
+              action: 'click',
+              interactionMode: 'foreground_approved',
+              content: res.humanOverride
+                ? 'Paused click because you moved the mouse.'
+                : `Clicked element [${resolved.ref.index}] "${resolved.ref.name}" at (${res.x},${res.y}) via Win32 SendInput.`,
+            };
+          }
+          throw selectErr;
+        }
+      }
+      if (typeof req.x === 'number' && typeof req.y === 'number') {
+        if (settings?.allowForegroundFallback !== true) {
+          return {
+            ok: false,
+            action: 'click',
+            interactionMode: 'foreground_required',
+            content: 'Coordinate click requires "Allow foreground fallback" in Computer Use settings.',
+          };
+        }
+        const res = await helper.call('desktop_mouse', {
+          action: 'click',
+          x: Math.round(req.x),
+          y: Math.round(req.y),
+          speedTier: req.speedTier ?? 'normal',
+        });
+        return {
+          ok: res.executed,
+          action: 'click',
+          interactionMode: 'foreground_approved',
+          content: res.humanOverride
+            ? 'Paused click because you moved the mouse.'
+            : `Clicked desktop coordinates (${res.x},${res.y}).`,
+        };
+      }
+      return { ok: false, action: 'click', interactionMode: 'background_uia', content: 'An explicit element index or (x, y) coordinate is required.' };
     }
 
     if (req.action === 'scroll') {
-      if (typeof req.element !== 'number') {
-        return { ok: false, action: 'scroll', interactionMode: 'background_uia', content: 'An explicit element index from capture is required to scroll.' };
-      }
-      const resolved = this.resolveElement(req.element, req.windowId, scope, req.snapshotId);
-      if (!resolved.ok) {
-        return { ok: false, action: 'scroll', interactionMode: 'background_uia', content: resolved.error };
-      }
       if (!helper) {
         return { ok: false, action: 'scroll', interactionMode: 'background_uia', content: 'Windows UIA helper is unavailable.' };
       }
-      await helper.call('control_element', {
-        targetWindowId: resolved.snapshot.windowId,
-        expectedWindowTitle: resolved.snapshot.windowTitle,
-        expectedProcessId: resolved.snapshot.processId,
-        expectedProcessName: resolved.snapshot.processName,
-        selector: resolved.ref.automationId || resolved.ref.name,
-        role: resolved.ref.controlType,
+      if (typeof req.element === 'number') {
+        const resolved = this.resolveElement(req.element, req.windowId, scope, req.snapshotId);
+        if (!resolved.ok) {
+          return { ok: false, action: 'scroll', interactionMode: 'background_uia', content: resolved.error };
+        }
+        await helper.call('control_element', {
+          targetWindowId: resolved.snapshot.windowId,
+          expectedWindowTitle: resolved.snapshot.windowTitle,
+          expectedProcessId: resolved.snapshot.processId,
+          expectedProcessName: resolved.snapshot.processName,
+          selector: resolved.ref.automationId || resolved.ref.name,
+          role: resolved.ref.controlType,
+          action: 'scroll',
+          scrollAxis: 'vertical',
+          scrollDirection: req.direction === 'up' ? 'decrement' : 'increment',
+        });
+        return {
+          ok: true,
+          action: 'scroll',
+          interactionMode: 'background_uia',
+          content: `Scrolled element [${resolved.ref.index}] "${resolved.ref.name}" ${req.direction === 'up' ? 'up' : 'down'}.`,
+        };
+      }
+      if (settings?.allowForegroundFallback !== true) {
+        return { ok: false, action: 'scroll', interactionMode: 'foreground_required', content: 'An explicit element index is required in background mode, or enable foreground fallback for wheel scrolling.' };
+      }
+      const wheelDelta = typeof req.delta === 'number' ? req.delta : (req.direction === 'up' ? 4 : -4);
+      const res = await helper.call('desktop_mouse', {
         action: 'scroll',
-        scrollAxis: 'vertical',
-        scrollDirection: req.direction === 'up' ? 'decrement' : 'increment',
+        ...(typeof req.x === 'number' ? { x: Math.round(req.x) } : {}),
+        ...(typeof req.y === 'number' ? { y: Math.round(req.y) } : {}),
+        delta: wheelDelta,
+        horizontal: req.horizontal === true,
+        speedTier: req.speedTier ?? 'normal',
       });
       return {
-        ok: true,
+        ok: res.executed,
         action: 'scroll',
-        interactionMode: 'background_uia',
-        content: `Scrolled element [${resolved.ref.index}] "${resolved.ref.name}" ${req.direction === 'up' ? 'up' : 'down'}.`,
+        interactionMode: 'foreground_approved',
+        content: `Scrolled mouse wheel (${wheelDelta > 0 ? 'up' : 'down'} ${Math.abs(wheelDelta)} ticks) at (${res.x},${res.y}).`,
       };
     }
 
@@ -464,54 +617,108 @@ export class ComputerUseController {
       };
     }
 
-    const snap = this.getSnapshot(scope);
-    if (!snap) {
+    if (req.action === 'batch') {
+      const steps = Array.isArray(req.steps) ? req.steps : [];
+      if (steps.length === 0) {
+        return { ok: false, action: 'batch', interactionMode: 'foreground_approved', content: 'Provide at least one step for batch execution.' };
+      }
+      const res = await helper.call('desktop_batch', {
+        steps,
+        speedTier: req.speedTier ?? 'normal',
+        detectHumanOverride: true,
+      });
       return {
-        ok: false,
-        action: req.action,
+        ok: !res.interrupted,
+        action: 'batch',
         interactionMode: 'foreground_approved',
-        content: 'Capture a window first before issuing foreground actions.',
+        content: res.doubleEscapeTriggered
+          ? `Stopped batch after ${res.executedCount} step(s) via double-Escape.`
+          : res.humanOverride
+            ? `Paused batch after ${res.executedCount} step(s) because you took control of the mouse.`
+            : `Executed ${res.executedCount} desktop action(s) in batch.`,
+        detail: res,
       };
     }
 
-    if (req.action === 'focus_window') {
-      const res = await helper.call('focus_window', {
-        targetWindowId: snap.windowId,
-        expectedWindowTitle: snap.windowTitle,
-        expectedProcessId: snap.processId,
-        expectedProcessName: snap.processName,
+    if (req.action === 'move') {
+      if (typeof req.x !== 'number' || typeof req.y !== 'number') {
+        return { ok: false, action: 'move', interactionMode: 'foreground_approved', content: 'Coordinates (x, y) are required to move the cursor.' };
+      }
+      const res = await helper.call('desktop_mouse', {
+        action: 'move',
+        x: Math.round(req.x),
+        y: Math.round(req.y),
+        speedTier: req.speedTier ?? 'normal',
       });
       return {
-        ok: res.focused,
-        action: 'focus_window',
+        ok: res.executed,
+        action: 'move',
         interactionMode: 'foreground_approved',
-        content: res.focused ? `Focused window "${snap.windowTitle}".` : `Could not focus "${snap.windowTitle}".`,
+        content: `Moved cursor to (${res.x},${res.y}).`,
       };
     }
+
+    const snap = this.getSnapshot(scope);
 
     if (req.action === 'key') {
       const keyStr = req.key?.trim() || '';
       if (!keyStr) {
         return { ok: false, action: 'key', interactionMode: 'foreground_approved', content: 'Specify a key or shortcut (e.g. Enter, Ctrl+S).' };
       }
-      const res = await helper.call('send_keys', {
-        targetWindowId: snap.windowId,
-        expectedWindowTitle: snap.windowTitle,
-        expectedProcessId: snap.processId,
-        expectedProcessName: snap.processName,
-        key: keyStr,
-      });
+      if (snap) {
+        const res = await helper.call('send_keys', {
+          targetWindowId: snap.windowId,
+          expectedWindowTitle: snap.windowTitle,
+          expectedProcessId: snap.processId,
+          expectedProcessName: snap.processName,
+          key: keyStr,
+        });
+        return {
+          ok: res.executed,
+          action: 'key',
+          interactionMode: 'foreground_approved',
+          content: `Sent key "${keyStr}" to "${snap.windowTitle}".`,
+        };
+      }
+      const res = await helper.call('desktop_key', { key: keyStr });
       return {
         ok: res.executed,
         action: 'key',
         interactionMode: 'foreground_approved',
-        content: `Sent key "${keyStr}" to "${snap.windowTitle}".`,
+        content: `Sent desktop key "${keyStr}".`,
       };
     }
 
     if (req.action === 'double_click' || req.action === 'right_click' || req.action === 'middle_click' || req.action === 'drag') {
+      if (typeof req.x === 'number' && typeof req.y === 'number') {
+        const res = await helper.call('desktop_mouse', {
+          action: req.action,
+          x: Math.round(req.x),
+          y: Math.round(req.y),
+          ...(req.action === 'drag' && typeof req.toX === 'number' && typeof req.toY === 'number'
+            ? { toX: Math.round(req.toX), toY: Math.round(req.toY) }
+            : {}),
+          speedTier: req.speedTier ?? 'normal',
+        });
+        return {
+          ok: res.executed,
+          action: req.action,
+          interactionMode: 'foreground_approved',
+          content: res.humanOverride
+            ? `Paused ${req.action} because you moved the mouse.`
+            : `Performed desktop ${req.action} at (${res.x},${res.y}).`,
+        };
+      }
+      if (!snap) {
+        return {
+          ok: false,
+          action: req.action,
+          interactionMode: 'foreground_approved',
+          content: 'Capture a window first or provide (x, y) coordinates before issuing foreground actions.',
+        };
+      }
       if (typeof req.element !== 'number') {
-        return { ok: false, action: req.action, interactionMode: 'foreground_approved', content: 'An explicit element index from capture is required.' };
+        return { ok: false, action: req.action, interactionMode: 'foreground_approved', content: 'An explicit element index from capture or (x, y) coordinates is required.' };
       }
       const resolved = this.resolveElement(req.element, req.windowId, scope, req.snapshotId);
       if (!resolved.ok) {
@@ -547,6 +754,30 @@ export class ComputerUseController {
         action: req.action,
         interactionMode: 'foreground_approved',
         content: `Performed foreground ${req.action} on [${resolved.ref.index}] "${resolved.ref.name}" at (${res.x},${res.y}).`,
+      };
+    }
+
+    if (!snap) {
+      return {
+        ok: false,
+        action: req.action,
+        interactionMode: 'foreground_approved',
+        content: 'Capture a window first before issuing foreground actions.',
+      };
+    }
+
+    if (req.action === 'focus_window') {
+      const res = await helper.call('focus_window', {
+        targetWindowId: snap.windowId,
+        expectedWindowTitle: snap.windowTitle,
+        expectedProcessId: snap.processId,
+        expectedProcessName: snap.processName,
+      });
+      return {
+        ok: res.focused,
+        action: 'focus_window',
+        interactionMode: 'foreground_approved',
+        content: res.focused ? `Focused window "${snap.windowTitle}".` : `Could not focus "${snap.windowTitle}".`,
       };
     }
 

@@ -144,6 +144,49 @@ export function parseOwnershipFile(raw: string): { ok: true; entry: PythonAgentO
   }
 }
 
+export function resolvePythonAgentRuntimePaths(options: {
+  isPackaged: boolean;
+  resourcesPath?: string;
+  appPath?: string;
+  cwd?: string;
+  envPython?: string;
+  platform?: NodeJS.Platform;
+}): { pythonExecutable: string; scriptPath: string; pythonRoot: string } {
+  const platform = options.platform ?? process.platform;
+  const fallbackPython = options.envPython || (platform === 'win32' ? 'python' : 'python3');
+
+  if (options.isPackaged && options.resourcesPath) {
+    const bundledPython = join(
+      options.resourcesPath,
+      'python-runtime',
+      platform === 'win32' ? 'python.exe' : 'python3',
+    );
+    const bundledRoot = join(options.resourcesPath, 'python');
+    const bundledScript = join(bundledRoot, 'agent_service.py');
+    return {
+      pythonExecutable: existsSync(bundledPython) ? bundledPython : fallbackPython,
+      scriptPath: bundledScript,
+      pythonRoot: bundledRoot,
+    };
+  }
+
+  const baseDir = options.appPath && existsSync(join(options.appPath, 'python', 'agent_service.py'))
+    ? options.appPath
+    : (options.cwd ?? process.cwd());
+  const localBundledPython = join(
+    baseDir,
+    'python',
+    'runtime',
+    platform === 'win32' ? 'python.exe' : 'python3',
+  );
+  const devRoot = join(baseDir, 'python');
+  return {
+    pythonExecutable: options.envPython || (existsSync(localBundledPython) ? localBundledPython : fallbackPython),
+    scriptPath: join(devRoot, 'agent_service.py'),
+    pythonRoot: devRoot,
+  };
+}
+
 export class PythonAgentBridge {
   private readonly pythonExecutable: string;
   private readonly scriptPath: string;
@@ -159,6 +202,7 @@ export class PythonAgentBridge {
   private buffer = '';
   private readonly pendingRpc = new Map<string, PendingRpcCall>();
   private readonly activeTurns = new Map<string, ActiveTurnState>();
+  private gatewayToolHandler: ((request: PythonToolRequest) => Promise<PythonToolResponse>) | null = null;
   private lastStderrLines: string[] = [];
 
   constructor(options: {
@@ -179,6 +223,10 @@ export class PythonAgentBridge {
     this.pluginDataDir = options.pluginDataDir ?? null;
     this.gatewayDataDir = options.gatewayDataDir ?? null;
     this.workspaceDataDir = options.workspaceDataDir ?? null;
+  }
+
+  setGatewayToolHandler(handler: ((request: PythonToolRequest) => Promise<PythonToolResponse>) | null): void {
+    this.gatewayToolHandler = handler;
   }
 
   getHealth(): { running: boolean; pid: number | null; instanceId: string | null; recentStderr: string[] } {
@@ -241,12 +289,15 @@ export class PythonAgentBridge {
     this.inspectAndCleanOwnership();
 
     const env: NodeJS.ProcessEnv = { ...process.env, PYTHONUTF8: '1' };
+    const scriptDir = dirname(this.scriptPath);
+    env.PYTHONPATH = env.PYTHONPATH ? `${scriptDir}${process.platform === 'win32' ? ';' : ':'}${env.PYTHONPATH}` : scriptDir;
     if (this.crashLogPath) env.PIXEL_AGENT_CRASH_LOG = this.crashLogPath;
     if (this.pluginDataDir) env.PIXEL_PLUGIN_DATA_DIR = this.pluginDataDir;
     if (this.gatewayDataDir) env.PIXEL_GATEWAY_DATA_DIR = this.gatewayDataDir;
     if (this.workspaceDataDir) env.PIXEL_WORKSPACE_DATA_DIR = this.workspaceDataDir;
 
     const child = spawn(this.pythonExecutable, ['-u', this.scriptPath], {
+      cwd: scriptDir,
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
       env,
@@ -427,6 +478,48 @@ export class PythonAgentBridge {
         });
         return;
       }
+    }
+
+    // 1b. Remote Gateway turn tool requests (gw_... requestIds initiated inside Python)
+    if (type === 'tool.request' && requestId.startsWith('gw_')) {
+      const callId = typeof parsed.callId === 'string' ? parsed.callId : '';
+      const name = typeof parsed.name === 'string' ? parsed.name : '';
+      const args = parsed.args && typeof parsed.args === 'object' && !Array.isArray(parsed.args)
+        ? parsed.args as Record<string, unknown>
+        : {};
+      if (!this.gatewayToolHandler) {
+        this.sendFrame({
+          type: 'tool.response',
+          requestId,
+          callId,
+          ok: false,
+          denied: true,
+          content: 'Remote gateway tool handler is not configured.',
+        });
+        return;
+      }
+      void this.gatewayToolHandler({ requestId, callId, name, args })
+        .then((resp) => {
+          this.sendFrame({
+            type: 'tool.response',
+            requestId,
+            callId,
+            ok: resp.ok,
+            content: resp.content,
+            denied: resp.denied === true,
+            ...(resp.image ? { image: resp.image } : {}),
+          });
+        })
+        .catch((err) => {
+          this.sendFrame({
+            type: 'tool.response',
+            requestId,
+            callId,
+            ok: false,
+            content: err instanceof Error ? err.message : 'Remote gateway tool execution failed.',
+          });
+        });
+      return;
     }
 
     // 2. Request-response RPC frames (ping, plan_turn, score_memory, cancel, shutdown)
@@ -821,6 +914,10 @@ export class PythonAgentBridge {
     return this.request('permissions.revoke_grant', { grantId });
   }
 
+  permissionsClearGrants(): Promise<{ ok: boolean; cleared: number }> {
+    return this.request('permissions.clear_grants', {});
+  }
+
   memoryHermesTool(input: {
     action: string;
     target?: string;
@@ -833,6 +930,71 @@ export class PythonAgentBridge {
 
   memoryHermesList(profileId = 'default'): Promise<Record<string, unknown>> {
     return this.request('memory.hermes_list', { profileId });
+  }
+
+  skydiveStart(goal: string, speedTier: 'careful' | 'normal' | 'fastest' = 'normal'): Promise<import('../../shared/types').SkydiveSessionSnapshot> {
+    return this.request('skydive.start', { goal, speedTier });
+  }
+
+  skydiveStop(reason = 'Stopped by user'): Promise<import('../../shared/types').SkydiveSessionSnapshot> {
+    return this.request('skydive.stop', { reason });
+  }
+
+  skydivePause(reason = 'Paused by user'): Promise<import('../../shared/types').SkydiveSessionSnapshot> {
+    return this.request('skydive.pause', { reason });
+  }
+
+  skydiveResume(): Promise<import('../../shared/types').SkydiveSessionSnapshot> {
+    return this.request('skydive.resume', {});
+  }
+
+  skydiveSteer(instruction: string): Promise<import('../../shared/types').SkydiveSessionSnapshot> {
+    return this.request('skydive.steer', { instruction });
+  }
+
+  skydiveSetSpeed(speedTier: 'careful' | 'normal' | 'fastest'): Promise<import('../../shared/types').SkydiveSessionSnapshot> {
+    return this.request('skydive.set_speed', { speedTier });
+  }
+
+  skydiveStatus(): Promise<import('../../shared/types').SkydiveSessionSnapshot> {
+    return this.request('skydive.status', {});
+  }
+
+  skydiveRecordExecution(summary: string, actionCount = 0, state?: string): Promise<import('../../shared/types').SkydiveSessionSnapshot> {
+    return this.request('skydive.record_execution', { summary, actionCount, ...(state ? { state } : {}) });
+  }
+
+  skydivePlanStep(input: Record<string, unknown>): Promise<{
+    ok: boolean;
+    error?: string;
+    planMs?: number;
+    plan?: {
+      status: 'continue' | 'done' | 'need_user';
+      narration: string;
+      actions: Array<Record<string, unknown>>;
+      annotations: Array<Record<string, unknown>>;
+    };
+    safety?: {
+      decision: 'allow' | 'confirm' | 'block';
+      reason: string;
+      flaggedIndices: number[];
+    };
+    session: import('../../shared/types').SkydiveSessionSnapshot;
+  }> {
+    const child = this.ensureStarted();
+    const id = randomUUID();
+    return new Promise((resolvePromise, rejectPromise) => {
+      const timer = setTimeout(() => {
+        this.pendingRpc.delete(id);
+        rejectPromise(new Error('Python Skydive vision planner timed out.'));
+      }, 50_000);
+      this.pendingRpc.set(id, {
+        resolve: (value) => resolvePromise(value as never),
+        reject: rejectPromise,
+        timer,
+      });
+      child.stdin.write(`${JSON.stringify({ id, method: 'skydive.plan_step', params: input })}\n`);
+    });
   }
 
   runTurn(options: PythonTurnStartOptions): Promise<PythonTurnCompleteResult> {

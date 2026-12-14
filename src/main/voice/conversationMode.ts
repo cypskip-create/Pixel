@@ -219,27 +219,19 @@ export async function exchangeGptLiveSdpOffer(
 
   const model = (req.model || 'gpt-live-1').trim();
   const voice = (req.voice || 'marin').trim();
-  const instructions = req.instructions?.trim()
-    ? `${PIXEL_LIVE_PERSONA}\n\n${req.instructions.trim()}`
-    : PIXEL_LIVE_PERSONA;
-
   const base = (req.baseUrl || 'https://api.openai.com/v1').replace(/\/+$/, '');
   const doFetch = req.fetchImpl ?? fetch;
 
   try {
-    const resp = await doFetch(`${base}/live/sessions`, {
+    const query = `model=${encodeURIComponent(model)}&voice=${encodeURIComponent(voice)}`;
+    const resp = await doFetch(`${base}/realtime?${query}`, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${key}`,
-        'Content-Type': 'application/json',
+        'Content-Type': 'application/sdp',
+        Accept: 'application/sdp',
       },
-      body: JSON.stringify({
-        model,
-        voice,
-        instructions,
-        sdp_offer: offer,
-        delegation_mode: 'client',
-      }),
+      body: offer,
       signal: req.signal,
     });
     if (!resp.ok) {

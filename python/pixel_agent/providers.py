@@ -102,6 +102,30 @@ def _classify_http_error(status: int, body: str) -> AgentError:
     return AgentError("SERVER", f"Model provider returned HTTP {status}.", retryable=True, detail=snippet)
 
 
+def _normalize_tool_spec(raw: Any) -> Optional[dict[str, Any]]:
+    """Accept both flat {name, description, parameters} and OpenAI {type:'function', function:{...}}."""
+    if not isinstance(raw, dict):
+        return None
+    if isinstance(raw.get("function"), dict):
+        fn = raw["function"]
+        name = str(fn.get("name") or "").strip()
+        if not name:
+            return None
+        return {
+            "name": name,
+            "description": str(fn.get("description") or ""),
+            "parameters": fn.get("parameters") if isinstance(fn.get("parameters"), dict) else {"type": "object", "properties": {}},
+        }
+    name = str(raw.get("name") or "").strip()
+    if not name:
+        return None
+    return {
+        "name": name,
+        "description": str(raw.get("description") or ""),
+        "parameters": raw.get("parameters") if isinstance(raw.get("parameters"), dict) else {"type": "object", "properties": {}},
+    }
+
+
 def stream_openai_compatible(
     config: ProviderConfig,
     messages: list[dict[str, Any]],
@@ -126,19 +150,22 @@ def stream_openai_compatible(
         "temperature": config.temperature,
         "max_tokens": config.max_tokens,
     }
+    if config.provider.lower() in {"openai", "deepseek", "openrouter", "xai", "gemini"}:
+        payload["stream_options"] = {"include_usage": True}
     if tools:
-        payload["tools"] = [
-            {
-                "type": "function",
-                "function": {
-                    "name": t["name"],
-                    "description": t.get("description", ""),
-                    "parameters": t.get("parameters", {"type": "object", "properties": {}}),
-                },
-            }
-            for t in tools
-            if isinstance(t, dict) and t.get("name")
-        ]
+        normalized_tools = [spec for spec in (_normalize_tool_spec(t) for t in tools) if spec is not None]
+        if normalized_tools:
+            payload["tools"] = [
+                {
+                    "type": "function",
+                    "function": {
+                        "name": t["name"],
+                        "description": t["description"],
+                        "parameters": t["parameters"],
+                    },
+                }
+                for t in normalized_tools
+            ]
 
     body_bytes = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     headers = {
@@ -306,6 +333,18 @@ def stream_anthropic(
 
     system_parts: list[str] = []
     wire_messages: list[dict[str, Any]] = []
+    def _append_anthropic_user_blocks(blocks: list[dict[str, Any]]) -> None:
+        if not blocks:
+            return
+        if wire_messages and wire_messages[-1].get("role") == "user":
+            prev_content = wire_messages[-1].get("content")
+            if isinstance(prev_content, list):
+                prev_content.extend(blocks)
+            else:
+                wire_messages[-1]["content"] = [{"type": "text", "text": str(prev_content or "")}, *blocks]
+        else:
+            wire_messages.append({"role": "user", "content": blocks})
+
     for m in messages:
         role = m.get("role")
         content = m.get("content") or ""
@@ -313,14 +352,11 @@ def stream_anthropic(
             if isinstance(content, str) and content.strip():
                 system_parts.append(content.strip())
         elif role == "tool":
-            wire_messages.append({
-                "role": "user",
-                "content": [{
-                    "type": "tool_result",
-                    "tool_use_id": str(m.get("tool_call_id") or "tool_call"),
-                    "content": str(content),
-                }],
-            })
+            _append_anthropic_user_blocks([{
+                "type": "tool_result",
+                "tool_use_id": str(m.get("tool_call_id") or "tool_call"),
+                "content": str(content),
+            }])
         elif role == "assistant":
             blocks: list[dict[str, Any]] = []
             if isinstance(content, str) and content:
@@ -356,9 +392,9 @@ def stream_anthropic(
                             "type": "image",
                             "source": {"type": "base64", "media_type": media_type, "data": b64},
                         })
-            wire_messages.append({"role": "user", "content": user_blocks or [{"type": "text", "text": ""}]})
+            _append_anthropic_user_blocks(user_blocks or [{"type": "text", "text": ""}])
         else:
-            wire_messages.append({"role": "user", "content": str(content)})
+            _append_anthropic_user_blocks([{"type": "text", "text": str(content)}])
 
     payload: dict[str, Any] = {
         "model": config.model,
@@ -366,18 +402,21 @@ def stream_anthropic(
         "messages": wire_messages,
         "stream": True,
     }
+    if not (config.thinking and config.thinking.get("enabled")):
+        payload["temperature"] = config.temperature
     if system_parts:
         payload["system"] = "\n\n".join(system_parts)
     if tools:
-        payload["tools"] = [
-            {
-                "name": t["name"],
-                "description": t.get("description", ""),
-                "input_schema": t.get("parameters", {"type": "object", "properties": {}}),
-            }
-            for t in tools
-            if isinstance(t, dict) and t.get("name")
-        ]
+        normalized_tools = [spec for spec in (_normalize_tool_spec(t) for t in tools) if spec is not None]
+        if normalized_tools:
+            payload["tools"] = [
+                {
+                    "name": t["name"],
+                    "description": t["description"],
+                    "input_schema": t["parameters"],
+                }
+                for t in normalized_tools
+            ]
 
     url = _resolve_anthropic_messages_url(config)
     body_bytes = json.dumps(payload, ensure_ascii=False).encode("utf-8")

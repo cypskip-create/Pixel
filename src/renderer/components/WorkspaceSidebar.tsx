@@ -1,12 +1,13 @@
 import { useState, type FormEvent } from 'react';
 import {
   Activity, Bot, Check, ChevronDown, ChevronRight, Clock, Compass, FileText, FolderKanban, FolderOpen, Layers, LayoutGrid, MessageSquare,
-  PanelLeftClose, PanelLeftOpen, Pencil, Plus, Puzzle, Radio, Search, Settings, Share2, Terminal, Trash2, Upload, User, Webhook, X,
+  PanelLeftClose, PanelLeftOpen, Pencil, Plus, Puzzle, Radio, Search, Settings, Share2, Terminal, Trash2, Upload, User, Webhook, X, Zap,
 } from 'lucide-react';
 import type { ConversationSummary, ProjectView } from '@shared/types';
 
 export type WorkspaceView =
   | 'chat'
+  | 'skydive'
   | 'terminal'
   | 'command-center'
   | 'projects'
@@ -31,11 +32,12 @@ export type WorkspaceView =
 
 /** Minimal primary sidebar destinations (uncluttered Workspace design). */
 const PRIMARY_NAV_ITEMS: Array<{
-  id: 'chat' | 'agents' | 'cron' | 'terminal' | 'capabilities';
+  id: 'chat' | 'skydive' | 'agents' | 'cron' | 'terminal' | 'capabilities';
   label: string;
   icon: typeof FolderKanban;
 }> = [
   { id: 'chat', label: 'Chat', icon: MessageSquare },
+  { id: 'skydive', label: 'Skydive', icon: Zap },
   { id: 'agents', label: 'Bots & Agents', icon: Bot },
   { id: 'cron', label: 'Schedules', icon: Clock },
   { id: 'terminal', label: 'Terminal', icon: Terminal },

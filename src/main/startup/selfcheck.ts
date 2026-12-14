@@ -170,6 +170,19 @@ export async function runSelfCheck(): Promise<SelfCheckReport> {
       const roaming = app.getPath('appData');
       userData = join(roaming, APP_NAME);
       app.setPath('userData', userData);
+
+      if (app.isPackaged && process.resourcesPath) {
+        const packagedChecks: Array<{ name: string; path: string }> = [
+          { name: 'native helper', path: join(process.resourcesPath, 'native', 'PixelNative.exe') },
+          { name: 'bundled python runtime', path: join(process.resourcesPath, 'python-runtime', 'python.exe') },
+          { name: 'python agent service', path: join(process.resourcesPath, 'python', 'agent_service.py') },
+        ];
+        for (const check of packagedChecks) {
+          const result = inspectFile(check.name, check.path);
+          files.push(result);
+          if (!result.exists) problems.push(`${result.name} is missing at ${result.path}`);
+        }
+      }
     } else {
       electronError = 'the electron module did not expose an app object';
       problems.push(`Electron could not initialise: ${electronError}`);

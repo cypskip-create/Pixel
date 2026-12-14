@@ -715,6 +715,25 @@ export class WindowManager {
     return isTrustedRendererUrl(frame.url, this.deps.rendererIndexPath, this.deps.devServerUrl);
   }
 
+  isGuidanceSender(sender: WebContents): boolean {
+    return Boolean(this.guidanceWindow && !this.guidanceWindow.isDestroyed() && this.guidanceWindow.webContents === sender);
+  }
+
+  isTrustedGuidanceApplicationSender(sender: WebContents, frame: WebFrameMain | null): boolean {
+    if (!this.isGuidanceSender(sender) || !frame || frame !== sender.mainFrame) return false;
+    return isTrustedRendererUrl(frame.url, this.deps.rendererIndexPath, this.deps.devServerUrl);
+  }
+
+  sendToGuidance(channel: string, payload: unknown): void {
+    const win = this.guidanceWindow;
+    if (!win || win.isDestroyed() || !this.guidanceWindowReady || win.webContents.isDestroyed()) return;
+    try {
+      win.webContents.send(channel, payload);
+    } catch {
+      // Overlay closing
+    }
+  }
+
   markCursorRendererReady(sender: WebContents): void {
     if (!this.isCursorSender(sender) || this.cursorWindowReady) return;
     this.cursorWindowReady = true;

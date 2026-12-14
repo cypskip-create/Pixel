@@ -40,6 +40,14 @@ const DEV_SERVER_URL = process.env.CYPS_DEV_SERVER_URL ?? null;
  * Legacy Cyps data is copied (never moved, never deleted) on first launch.
  */
 function resolveUserDataDir(): string {
+  const override = process.env.PIXEL_USER_DATA_DIR?.trim();
+  if (override) {
+    app.setPath('userData', override);
+    boot.stage('user data', `target=${override} (override)`);
+    boot.info(`User data: ${override}`);
+    return override;
+  }
+
   const roaming = app.getPath('appData');
   const target = join(roaming, APP_NAME);
   const legacy = LEGACY_APP_NAMES.map((name) => join(roaming, name));
@@ -120,14 +128,6 @@ function createWindowManager(store: SettingsStore): WindowManager {
 export async function start(): Promise<void> {
   boot.stage('app module loaded');
 
-  // Only one Pixel may run: two floating orbs would fight over the tray.
-  if (!app.requestSingleInstanceLock()) {
-    boot.warn('Another Pixel instance holds the single-instance lock; exiting.');
-    app.quit();
-    return;
-  }
-  boot.stage('single instance lock acquired');
-
   // Windows uses this to group and identify the app correctly in the taskbar and
   // notification area. The id is an installation identity and intentionally
   // unchanged across the Cyps -> Pixel rename.
@@ -138,6 +138,14 @@ export async function start(): Promise<void> {
   boot.stage('app identity set', app.getName());
 
   resolveUserDataDir();
+
+  // Only one Pixel may run: two floating orbs would fight over the tray.
+  if (!app.requestSingleInstanceLock()) {
+    boot.warn('Another Pixel instance holds the single-instance lock; exiting.');
+    app.quit();
+    return;
+  }
+  boot.stage('single instance lock acquired');
 
   // Keep production on Electron's normal GPU path. Development can opt in to
   // --disable-gpu for diagnosis; packaged GPU failures are logged independently.

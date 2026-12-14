@@ -224,6 +224,27 @@ const bridge: CypsBridge = {
       subscribe(CH.drawingUpdate, handler),
   },
 
+  skydive: {
+    start: (goal: string, speedTier?: import('../shared/types').SkydiveSpeedTier) =>
+      ipcRenderer.invoke(CH.skydiveStart, { goal, speedTier }) as Promise<import('../shared/types').SkydiveSessionSnapshot>,
+    stop: (reason?: string) =>
+      ipcRenderer.invoke(CH.skydiveStop, reason) as Promise<import('../shared/types').SkydiveSessionSnapshot>,
+    pause: (reason?: string) =>
+      ipcRenderer.invoke(CH.skydivePause, reason) as Promise<import('../shared/types').SkydiveSessionSnapshot>,
+    resume: () =>
+      ipcRenderer.invoke(CH.skydiveResume) as Promise<import('../shared/types').SkydiveSessionSnapshot>,
+    steer: (instruction: string) =>
+      ipcRenderer.invoke(CH.skydiveSteer, instruction) as Promise<import('../shared/types').SkydiveSessionSnapshot>,
+    setSpeed: (speedTier: import('../shared/types').SkydiveSpeedTier) =>
+      ipcRenderer.invoke(CH.skydiveSetSpeed, speedTier) as Promise<import('../shared/types').SkydiveSessionSnapshot>,
+    status: () =>
+      ipcRenderer.invoke(CH.skydiveStatus) as Promise<import('../shared/types').SkydiveSessionSnapshot>,
+    confirmSafety: (approved: boolean) =>
+      ipcRenderer.invoke(CH.skydiveConfirmSafety, approved) as Promise<import('../shared/types').SkydiveSessionSnapshot>,
+    onUpdate: (handler: (snapshot: import('../shared/types').SkydiveSessionSnapshot) => void) =>
+      subscribe(CH.skydiveUpdate, handler),
+  },
+
   board: {
     getState: () => ipcRenderer.invoke(CH.boardGetState) as Promise<BoardSnapshot>,
     apply: (operations: BoardOperation[], expectedRevision?: number) =>

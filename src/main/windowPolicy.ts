@@ -12,6 +12,30 @@ export function isCursorIpcChannelAllowed(channel: string): boolean {
   return CURSOR_IPC_ALLOWLIST.has(channel);
 }
 
+const GUIDANCE_IPC_ALLOWLIST = new Set<string>([
+  CHANNELS.drawingAdd,
+  CHANNELS.drawingRemove,
+  CHANNELS.drawingUndo,
+  CHANNELS.drawingRedo,
+  CHANNELS.drawingClear,
+  CHANNELS.drawingSnapshot,
+  CHANNELS.drawingSetInteractive,
+  CHANNELS.drawingMapCoord,
+  CHANNELS.skydiveStart,
+  CHANNELS.skydiveStop,
+  CHANNELS.skydivePause,
+  CHANNELS.skydiveResume,
+  CHANNELS.skydiveSteer,
+  CHANNELS.skydiveSetSpeed,
+  CHANNELS.skydiveStatus,
+  CHANNELS.skydiveConfirmSafety,
+]);
+
+/** The transparent guidance/Skydive overlay window may only invoke drawing & Skydive HUD controls. */
+export function isGuidanceIpcChannelAllowed(channel: string): boolean {
+  return GUIDANCE_IPC_ALLOWLIST.has(channel);
+}
+
 /**
  * Validates an external URL before passing it to `shell.openExternal`.
  * Allows only `https:` and `http:` URLs with no embedded credentials or

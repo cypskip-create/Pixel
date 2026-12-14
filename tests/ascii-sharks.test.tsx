@@ -17,10 +17,23 @@ function createMockCanvasContext(): CanvasRenderingContext2D {
     restore: vi.fn(),
     setTransform: vi.fn(),
     clearRect: vi.fn(),
+    fillRect: vi.fn(),
     fillText: vi.fn(),
+    beginPath: vi.fn(),
+    moveTo: vi.fn(),
+    lineTo: vi.fn(),
+    stroke: vi.fn(),
+    arc: vi.fn(),
+    fill: vi.fn(),
+    createRadialGradient: vi.fn(() => ({ addColorStop: vi.fn() })),
     fillStyle: '',
+    strokeStyle: '',
+    lineWidth: 1,
     font: '',
     textBaseline: 'top',
+    shadowColor: '',
+    shadowBlur: 0,
+    globalAlpha: 1,
   } as unknown as CanvasRenderingContext2D;
 }
 

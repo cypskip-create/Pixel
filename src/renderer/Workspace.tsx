@@ -20,6 +20,7 @@ import { PixelMark } from '@/components/PixelMark';
 import { AsciiSharkBackground } from '@/components/AsciiSharkBackground';
 import { ThinkingParticleCore } from '@/components/ThinkingParticleCore';
 import { InteractiveTerminalView } from '@/components/InteractiveTerminalView';
+import { SkydivePanel } from '@/components/SkydivePanel';
 import { BotCreatorPanel } from '@/components/BotCreatorPanel';
 import { HermesSettingsView } from '@/components/HermesSettingsView';
 import { applyThemePreset, loadSavedThemeId } from '@/lib/themeEngine';
@@ -905,6 +906,7 @@ export function Workspace(): React.JSX.Element {
 
   const viewTitle: Record<WorkspaceView, string> = {
     chat: 'Workspace',
+    skydive: 'Skydive',
     terminal: 'Terminal',
     'command-center': 'Command Center',
     projects: 'Projects',
@@ -1267,6 +1269,10 @@ export function Workspace(): React.JSX.Element {
           {view === 'session-import' ? <Suspense fallback={<WorkspacePanelLoading />}><SessionImportPage /></Suspense> : null}
           {view === 'notes' ? <Suspense fallback={<WorkspacePanelLoading />}><ProductivityPanel /></Suspense> : null}
           {view === 'board' ? <Suspense fallback={<WorkspacePanelLoading />}><PixelBoard emergencyStopped={stopped} /></Suspense> : null}
+          {view === 'skydive' ? (
+            <SkydivePanel />
+          ) : null}
+
           {view === 'settings' ? (
             <div className="workspace-settings flex h-full w-full flex-1 overflow-hidden">
               <HermesSettingsView

@@ -723,6 +723,31 @@ export class BrowserSession {
         '--disable-dev-shm-usage',
       ];
 
+      const launchWithSystemBrowserFallback = async <T>(
+        runner: (channel?: 'msedge' | 'chrome') => Promise<T>,
+      ): Promise<T> => {
+        try {
+          return await runner();
+        } catch (primaryErr) {
+          const text = message(primaryErr);
+          const missingExecutable =
+            /executable doesn't exist|please run the following command|playwright install/i.test(text);
+          if (!missingExecutable || process.platform !== 'win32' || this.options.playwrightLoader) {
+            throw primaryErr;
+          }
+          // Fall back automatically to installed Microsoft Edge or Google Chrome on Windows
+          // so the packaged desktop app works with zero terminal setup.
+          for (const channel of ['msedge', 'chrome'] as const) {
+            try {
+              return await runner(channel);
+            } catch {
+              // Try next system browser channel.
+            }
+          }
+          throw primaryErr;
+        }
+      };
+
       if (cdpRaw) {
         const validated = validateCdpEndpoint(cdpRaw);
         if (!validated.ok || !validated.endpoint) {
@@ -753,20 +778,26 @@ export class BrowserSession {
         const profileRoot = this.options.persistentProfilesRoot ?? join(tmpdir(), 'pixel-browser-profiles');
         const userDataDir = resolve(profileRoot, safeSessionName);
         mkdirSync(userDataDir, { recursive: true });
-        this.context = await playwright.chromium.launchPersistentContext(userDataDir, {
-          headless,
-          viewport,
-          args: launchArgs,
-        });
+        this.context = await launchWithSystemBrowserFallback((channel) =>
+          playwright.chromium.launchPersistentContext!(userDataDir, {
+            headless,
+            viewport,
+            args: launchArgs,
+            ...(channel ? { channel } : {}),
+          }),
+        );
         this.browser = null;
         this.attachedViaCdp = false;
         this.persistentProfileDir = userDataDir;
         this.ownershipMode = 'pixel_persistent';
       } else {
-        this.browser = await playwright.chromium.launch({
-          headless,
-          args: launchArgs,
-        });
+        this.browser = await launchWithSystemBrowserFallback((channel) =>
+          playwright.chromium.launch({
+            headless,
+            args: launchArgs,
+            ...(channel ? { channel } : {}),
+          }),
+        );
         this.attachedViaCdp = false;
         this.persistentProfileDir = null;
         this.ownershipMode = 'pixel_isolated';

@@ -130,6 +130,7 @@ export function WorkspaceRightRail({
   onListFsDir,
   onReadFsFile,
   terminalSessions = [],
+  onRunTerminalCommand,
   tasks,
   audit,
 }: WorkspaceRightRailProps): React.JSX.Element {
@@ -517,7 +518,7 @@ export function WorkspaceRightRail({
 
       {activeTab === 'terminal' ? (
         <div className="workspace-rail-body flex min-h-0 flex-1 flex-col overflow-hidden p-0">
-          <InteractiveTerminalView />
+          <InteractiveTerminalView onRunCommand={onRunTerminalCommand} />
         </div>
       ) : null}
 

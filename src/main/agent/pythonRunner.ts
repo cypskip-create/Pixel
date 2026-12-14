@@ -24,6 +24,7 @@ import type {
   TaskRecord,
   TaskStep,
 } from '../../shared/types';
+import { SPECIALISTS, type SpecialistId } from '../agents/coordinator';
 import { buildAgentMessages, clipToolResult, errorEvent } from './conversation';
 import { buildPermissionRequest, MAX_STEPS, TURN_TIMEOUT_MS } from './executor';
 import type { AgentRunOptions, AgentRunResult, ToolRunner } from './executor';
@@ -232,10 +233,20 @@ export class PythonAgentRunner {
           content: `${baseMessages[0].content}\n\n${memoryText}`,
         };
       }
-      const wireMessages: Array<Record<string, unknown>> = baseMessages.map((m) => ({
-        role: m.role,
-        content: m.content,
-      }));
+      const wireMessages: Array<Record<string, unknown>> = baseMessages.map((m) => {
+        const imgs = Array.isArray(m.images) ? m.images : [];
+        if (imgs.length > 0 && m.role === 'user') {
+          const parts: Array<Record<string, unknown>> = [];
+          if (m.content) parts.push({ type: 'text', text: m.content });
+          for (const img of imgs) {
+            if (img?.dataUrl) {
+              parts.push({ type: 'image_url', image_url: { url: img.dataUrl } });
+            }
+          }
+          return { role: m.role, content: parts };
+        }
+        return { role: m.role, content: m.content };
+      });
 
       // Build tool schemas filtered by mode and optional allowedTools.
       const allDefs = registry.schemasFor(request.mode);
@@ -316,16 +327,14 @@ export class PythonAgentRunner {
             target: targetStr,
             command: cmdStr,
           });
-          pyPermAllowed = pyEval.allowed;
-          pyPermReason = pyEval.reason;
+          // Honor explicit persistent "always allow" grants stored in Python's PermissionsEngine,
+          // while keeping Electron's ToolRegistry + PermissionBroker as the canonical approval authority.
+          if (pyEval.allowed && pyEval.reason === 'always_allow_grant') {
+            pyPermAllowed = true;
+            pyPermReason = pyEval.reason;
+          }
         } catch {
-          if (request.mode === 'agent') {
-            pyPermAllowed = true;
-            pyPermReason = 'agent_mode_auto_approve';
-          } else if (request.mode === 'hybrid' && def.risk !== 'high' && def.risk !== 'critical') {
-            pyPermAllowed = true;
-            pyPermReason = 'hybrid_mode_auto_approve';
-          } else if (request.mode === 'guide' && (def.risk === 'safe' || def.risk === 'low')) {
+          if (request.mode === 'guide' && (def.risk === 'safe' || def.risk === 'low') && !def.changesState) {
             pyPermAllowed = true;
             pyPermReason = 'guide_mode_auto_approve';
           }
@@ -392,6 +401,45 @@ export class PythonAgentRunner {
           audit.record('permission', `Auto-approved "${callName}" (${pyPermReason})`, 'ok');
         }
 
+        // Handle bounded specialist delegation natively inside PythonAgentRunner
+        if (callName === 'delegate_to_specialist') {
+          const specId = String(callArgs.specialist ?? '') as SpecialistId;
+          const objective = String(callArgs.objective ?? '').trim();
+          const spec = SPECIALISTS[specId];
+          if (!spec || !objective) {
+            const msg = `Invalid specialist delegation request (specialist="${specId}").`;
+            this.failStep(step, task, msg);
+            executed.push({ name: callName, ok: false, summary: msg });
+            return { ok: false, content: msg };
+          }
+          const childAllowed = spec.allowedTools.filter((t) => t !== 'delegate_to_specialist');
+          const childReqId = `${requestId}_spec_${randomUUID().slice(0, 6)}`;
+          try {
+            const childRes = await this.run({
+              requestId: childReqId,
+              model,
+              providerOverride: options.providerOverride,
+              allowedTools: childAllowed,
+              request: {
+                text: `[Specialist: ${spec.label} — ${spec.purpose}]\nObjective: ${objective}\nReturn a concise, verified report.`,
+                mode: request.mode,
+              },
+            });
+            const summary = childRes.finalContent?.trim() || 'Specialist completed without output.';
+            step.status = childRes.failure ? 'failed' : 'done';
+            step.detail = redactTaskText(summary).slice(0, 300);
+            step.endedAt = Date.now();
+            tasks.update(task.id, { steps: [...task.steps] });
+            executed.push({ name: callName, ok: !childRes.failure, summary: step.detail.slice(0, 120) });
+            return { ok: !childRes.failure, content: clipToolResult(summary) };
+          } catch (specErr) {
+            const msg = specErr instanceof Error ? specErr.message : String(specErr);
+            this.failStep(step, task, msg);
+            executed.push({ name: callName, ok: false, summary: msg.slice(0, 120) });
+            return { ok: false, content: msg };
+          }
+        }
+
         // Execute through Pixel's canonical ToolExecutors with trusted runtime ownership.
         try {
           const result = await executors.run(callName, callArgs, controller.signal, {
@@ -448,6 +496,7 @@ export class PythonAgentRunner {
           ...providerMeta,
           apiKey,
           ...(options.temperature !== undefined ? { temperature: options.temperature } : {}),
+          ...(options.thinking ? { thinking: options.thinking as unknown as Record<string, unknown> } : {}),
           ...(options.maxTokens !== undefined ? { maxTokens: options.maxTokens } : {}),
         },
         budgets: {

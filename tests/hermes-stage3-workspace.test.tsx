@@ -236,7 +236,7 @@ describe('Hermes Stage 3: Workspace Tabs, Split Panes, Right Rail, Command Palet
       mountedRoot!.render(createElement(WorkspaceRightRail, { ...baseProps, activeTab: 'terminal' }));
     });
 
-    const termInput = container.querySelector<HTMLInputElement>('input[aria-label="Terminal command"]')!;
+    const termInput = container.querySelector<HTMLInputElement>('input[aria-label="Terminal command input"], input[aria-label="Terminal command"]')!;
     setInputValue(termInput, 'git status');
     const form = termInput.closest('form')!;
     await act(async () => {

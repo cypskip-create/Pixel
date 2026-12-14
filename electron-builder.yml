@@ -1,26 +1,8 @@
 # electron-builder configuration for Pixel.
 #
-# Pixel is a small tray-resident companion, so the installer is a per-user NSIS
-# install with no admin prompt and no background services.
-#
-# ---------------------------------------------------------------------------
-# INSTALLATION IDENTITY - read before changing appId or nsis.guid
-# ---------------------------------------------------------------------------
-# appId is the stable installation identity, not branding. electron-builder
-# derives the uninstall GUID from it:
-#
-#     guid = UUID.v5(appId, ELECTRON_BUILDER_NS_UUID)
-#
-# The Cyps 0.1.0 build was shipped with appId "com.cyps.companion", which
-# derives to a5745318-c98a-51f9-87f5-f1c32713b276. That GUID keys the
-# HKCU uninstall entry and the installer's single-instance mutex.
-#
-# Keeping the same appId and pinning the same GUID is what makes Pixel upgrade
-# over an existing Cyps installation instead of creating a second, conflicting
-# installation next to it. The product is renamed; its installation identity is
-# not. Changing either value below WILL produce side-by-side installs and orphan
-# the previous uninstall entry.
-# ---------------------------------------------------------------------------
+# Direct desktop application build (unpacked ready-to-run Pixel.exe).
+# No installer wizard, no NSIS setup, no self-extracting wrapper: double-click
+# release\win-unpacked\Pixel.exe (or the Pixel shortcut) to launch directly.
 
 appId: com.cyps.companion
 productName: Pixel
@@ -31,7 +13,7 @@ directories:
   buildResources: build
 
 # Only the compiled output ships. Source, tests and tooling stay out of the
-# installed application.
+# built application.
 files:
   - dist/**/*
   - package.json
@@ -42,8 +24,31 @@ files:
 extraResources:
   - from: native/bin/PixelNative.exe
     to: native/PixelNative.exe
+  - from: python/runtime
+    to: python-runtime
+    filter:
+      - '**/*'
+      - '!.pixel-python-version'
+  - from: python/agent_service.py
+    to: python/agent_service.py
+  - from: python/pixel_agent
+    to: python/pixel_agent
+    filter:
+      - '**/*'
+      - '!**/__pycache__/**'
+      - '!**/*.pyc'
+      - '!**/*.pyo'
+  - from: python/pixel_worker
+    to: python/pixel_worker
+    filter:
+      - '**/*'
+      - '!**/__pycache__/**'
+      - '!**/*.pyc'
+      - '!**/*.pyo'
   - from: python/dist/PixelVoiceWorker
     to: voice-runtime
+    filter:
+      - '**/*'
 
 # The main process bundle lives at dist/main/main/main.js and declares
 # "type": "commonjs" for the compiled tree.
@@ -55,63 +60,23 @@ compression: normal
 
 win:
   icon: build/icon.png
-  # Must match productName: the installer's process check looks for this file.
   executableName: Pixel
   target:
-    - target: nsis
+    - target: dir
       arch:
         - x64
-    - target: portable
-      arch:
-        - x64
-    - target: zip
-      arch:
-        - x64
-  # No code signing certificate is configured; signing is the distributor's
-  # responsibility and must not be faked.
   signAndEditExecutable: true
   requestedExecutionLevel: asInvoker
-  artifactName: 'Pixel-Windows-Unpacked-${version}.${ext}'
 
 # Electron fuses.
-#
-# Verified with REA (ev_1d1ce82f...) on the 0.2.1 artifact: RunAsNode was
-# ENABLED. A globally set ELECTRON_RUN_AS_NODE=1 therefore turned Pixel.exe into a
-# plain Node script: no Chromium, no window, no startup log - exactly the reported
-# portable failure. Disabling the fuse removes that whole failure mode, and the
-# other two close related environment-variable escapes.
+# Disabling RunAsNode ensures an ambient ELECTRON_RUN_AS_NODE=1 environment
+# variable can never prevent Pixel.exe from launching as a real Electron app.
 electronFuses:
   runAsNode: false
   enableNodeOptionsEnvironmentVariable: false
   enableNodeCliInspectArguments: false
   enableEmbeddedAsarIntegrityValidation: false
   onlyLoadAppFromAsar: false
-
-nsis:
-  oneClick: false
-  perMachine: false
-  allowToChangeInstallationDirectory: true
-  createDesktopShortcut: true
-  createStartMenuShortcut: true
-  shortcutName: Pixel
-  uninstallDisplayName: Pixel
-  # Pinned so the uninstall key can never drift from the value Cyps 0.1.0
-  # registered. See the identity note at the top of this file.
-  guid: a5745318-c98a-51f9-87f5-f1c32713b276
-  include: build/installer.nsh
-  artifactName: 'Pixel-Setup-${version}.${ext}'
-  # Upgrade and repair must never destroy the user's data.
-  deleteAppDataOnUninstall: false
-  runAfterFinish: true
-  # Keep the installer's own log available for support without asking the user
-  # to reproduce the failure.
-  warningsAsErrors: false
-
-portable:
-  artifactName: 'Pixel-Portable-${version}.${ext}'
-  # The portable build extracts to a temporary directory and runs from there;
-  # it must not attempt to register anything with Windows.
-  unpackDirName: Pixel
 
 # Nothing is published automatically.
 publish: null

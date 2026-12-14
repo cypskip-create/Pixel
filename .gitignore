@@ -9,6 +9,8 @@ dist-electron/
 release/
 python/build/
 python/dist/
+python/runtime/
+.cache/
 **/__pycache__/
 *.pyc
 *.pyo
@@ -47,3 +49,4 @@ validation-report-*.json
 
 # Compiled native helper (built locally by scripts/build-native.ps1)
 native/bin/
+Pixel.lnk

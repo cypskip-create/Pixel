@@ -67,12 +67,7 @@ function Invoke-Step {
     return ($result -join "`n")
 }
 
-# 1. Installation and environment.
-Invoke-Step -Title 'Installation and environment' `
-    -Script (Join-Path $PSScriptRoot 'diagnose-installer.ps1') `
-    -Arguments @() | Out-Null
-
-# 2. Startup behaviour (self-check first; it needs no window).
+# 1. Startup behaviour (self-check first; it needs no window).
 if (Test-Path -LiteralPath $Exe) {
     Invoke-Step -Title 'Startup self-check' `
         -Script (Join-Path $PSScriptRoot 'capture-startup.ps1') `
@@ -90,7 +85,6 @@ Write-Host 'Verdict' -ForegroundColor Cyan
 Write-Host '-------' -ForegroundColor Cyan
 Write-Host '  1. If the self-check failed, the message names the missing piece.'
 Write-Host '  2. If it passed, run: capture-startup.ps1 (without -SelfCheck) to test the GUI.'
-Write-Host '  3. If an installer dialog appears, attach this report before changing anything.'
 Write-Host ''
 Write-Host ("Report written to {0}" -f $Report) -ForegroundColor Green
 Write-Host 'Diagnostic complete. No changes were made.' -ForegroundColor Green

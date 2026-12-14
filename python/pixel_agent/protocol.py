@@ -36,6 +36,7 @@ from .screen_drawing import (
     choose_computer_use_resolution,
     normalize_to_display,
 )
+from .skydive import SkydiveEngine
 
 HERMES_MEMORY_TOOL_DEF: dict[str, Any] = {
     "type": "function",
@@ -111,6 +112,7 @@ class PixelAgentProtocolServer:
         self._hermes_memory = HermesMemoryStore()
         self._permissions = PermissionsEngine()
         self._drawing = ScreenDrawingEngine()
+        self._skydive = SkydiveEngine()
         self._gateway_provider_config: Optional[ProviderConfig] = None
         self._gateway_tools: list[dict[str, Any]] = []
 
@@ -348,7 +350,7 @@ class PixelAgentProtocolServer:
                     request_tool_execution=_exec_tool,
                     tool_timeout_s=tool_timeout_s,
                     hook_dispatcher=lambda ev, pl: pm.dispatch_hook(ev, pl),
-                    tool_policy_check=lambda nm: True if nm == "memory" else pm.is_tool_allowed(nm, explicit_allowlist=explicit_allowlist),
+                    tool_policy_check=lambda nm: (True, None) if nm == "memory" else pm.is_tool_allowed(nm, explicit_allowlist=explicit_allowlist),
                 )
             except Exception as exc:
                 record_crash("turn worker exception", type(exc), exc, exc.__traceback__)
@@ -1030,6 +1032,108 @@ class PixelAgentProtocolServer:
             self.send({"id": req_id, "ok": True, "result": {"tools": SCREEN_DRAWING_TOOL_SPECS}})
             return True
 
+        # Skydive live desktop agent RPCs
+        if msg_type == "skydive.start":
+            try:
+                res = self._skydive.start(
+                    str(params.get("goal") or ""),
+                    speed_tier=str(params.get("speedTier") or "normal"),
+                )
+                self.send({"id": req_id, "ok": True, "result": res})
+            except ValueError as exc:
+                self.send({"id": req_id, "ok": False, "error": str(exc)})
+            return True
+
+        if msg_type == "skydive.stop":
+            res = self._skydive.stop(str(params.get("reason") or "Stopped by user"))
+            self._drawing.clear()
+            self.send({"id": req_id, "ok": True, "result": res})
+            return True
+
+        if msg_type == "skydive.pause":
+            res = self._skydive.pause(str(params.get("reason") or "Paused by user"))
+            self.send({"id": req_id, "ok": True, "result": res})
+            return True
+
+        if msg_type == "skydive.resume":
+            res = self._skydive.resume()
+            self.send({"id": req_id, "ok": True, "result": res})
+            return True
+
+        if msg_type == "skydive.steer":
+            res = self._skydive.steer(str(params.get("instruction") or ""))
+            self.send({"id": req_id, "ok": True, "result": res})
+            return True
+
+        if msg_type == "skydive.set_speed":
+            res = self._skydive.set_speed(str(params.get("speedTier") or "normal"))
+            self.send({"id": req_id, "ok": True, "result": res})
+            return True
+
+        if msg_type == "skydive.status":
+            self.send({"id": req_id, "ok": True, "result": self._skydive.status()})
+            return True
+
+        if msg_type == "skydive.record_execution":
+            res = self._skydive.record_execution(
+                str(params.get("summary") or ""),
+                action_count=int(params.get("actionCount") or 0),
+                state=str(params["state"]) if isinstance(params.get("state"), str) else None,
+            )
+            self.send({"id": req_id, "ok": True, "result": res})
+            return True
+
+        if msg_type == "skydive.plan_step":
+            prov_raw = params.get("provider") if isinstance(params.get("provider"), dict) else {}
+            provider_cfg = ProviderConfig(
+                provider=str(prov_raw.get("provider") or "deepseek"),
+                model=str(prov_raw.get("model") or "deepseek-flash"),
+                base_url=str(prov_raw.get("baseUrl") or ""),
+                api_key=prov_raw.get("apiKey") if isinstance(prov_raw.get("apiKey"), str) else None,
+                temperature=float(prov_raw.get("temperature", 0.2)),
+                max_tokens=int(prov_raw.get("maxTokens", 1200)),
+                timeout_ms=int(prov_raw.get("timeoutMs", 45_000)),
+            )
+            fb_cfgs: list[ProviderConfig] = []
+            for fb in prov_raw.get("fallbacks") or []:
+                if not isinstance(fb, dict) or not fb.get("model"):
+                    continue
+                fb_cfgs.append(
+                    ProviderConfig(
+                        provider=str(fb.get("provider") or "openai"),
+                        model=str(fb.get("model") or ""),
+                        base_url=str(fb.get("baseUrl") or ""),
+                        api_key=fb.get("apiKey") if isinstance(fb.get("apiKey"), str) else None,
+                        temperature=0.2,
+                        max_tokens=1200,
+                        timeout_ms=45_000,
+                    )
+                )
+            res = self._skydive.plan_step(
+                frame_base64=str(params.get("frameBase64") or ""),
+                frame_format=str(params.get("frameFormat") or "image/jpeg"),
+                image_width=int(params.get("imageWidth") or 1366),
+                image_height=int(params.get("imageHeight") or 768),
+                screen_x=float(params.get("screenX") or 0.0),
+                screen_y=float(params.get("screenY") or 0.0),
+                screen_width=float(params.get("screenWidth") or 1920.0),
+                screen_height=float(params.get("screenHeight") or 1080.0),
+                display_x=float(params.get("displayX") or 0.0),
+                display_y=float(params.get("displayY") or 0.0),
+                display_width=float(params.get("displayWidth") or 1920.0),
+                display_height=float(params.get("displayHeight") or 1080.0),
+                cursor_x=int(params.get("cursorX") or 0),
+                cursor_y=int(params.get("cursorY") or 0),
+                active_window_title=str(params.get("activeWindowTitle") or ""),
+                active_process_name=str(params.get("activeProcessName") or ""),
+                frame_hash=str(params.get("frameHash") or ""),
+                provider_config=provider_cfg,
+                fallback_configs=fb_cfgs,
+                uia_elements_summary=str(params.get("uiaElementsSummary") or ""),
+            )
+            self.send({"id": req_id, "ok": True, "result": res})
+            return True
+
         # Hermes Curated Memory & Python 3-Tier Permissions RPCs
         if msg_type == "memory.hermes_tool":
             res = self._hermes_memory.execute_tool(
@@ -1084,6 +1188,7 @@ class PixelAgentProtocolServer:
 
         if msg_type == "shutdown":
             self._shutting_down = True
+            self._skydive.stop("Pixel shutting down")
             self._drawing.emergency_stop()
             if self._gateway is not None:
                 self._gateway.stop()

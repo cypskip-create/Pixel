@@ -8,12 +8,16 @@ interface TerminalLine {
   stream: 'stdout' | 'stderr' | 'command' | 'system';
 }
 
+export interface InteractiveTerminalViewProps {
+  onRunCommand?: (command: string) => Promise<string | void>;
+}
+
 /**
  * Real interactive PTY Terminal view for Pixel.
  * Commands typed here run directly inside the live shell session (`terminal.openShell` /
  * `terminal.write` / `terminal.run`), never routed through the chat workspace.
  */
-export function InteractiveTerminalView(): React.JSX.Element {
+export function InteractiveTerminalView({ onRunCommand }: InteractiveTerminalViewProps = {}): React.JSX.Element {
   const bridgeStatus = useBridge();
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [cwd, setCwd] = useState<string>('');
@@ -100,6 +104,18 @@ export function InteractiveTerminalView(): React.JSX.Element {
     appendLine(`${cwd ? `${cwd}> ` : '$ '}${trimmed}`, 'command');
 
     if (bridgeStatus.kind !== 'ready' || !bridgeStatus.bridge.terminal) {
+      if (onRunCommand) {
+        setRunning(true);
+        try {
+          const out = await onRunCommand(trimmed);
+          if (typeof out === 'string' && out) appendLine(out, 'stdout');
+        } catch (err) {
+          appendLine(err instanceof Error ? err.message : 'Command failed.', 'stderr');
+        } finally {
+          setRunning(false);
+        }
+        return;
+      }
       appendLine('Desktop terminal bridge is unavailable in browser preview.', 'stderr');
       return;
     }

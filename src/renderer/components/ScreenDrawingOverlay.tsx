@@ -38,9 +38,17 @@ export function ScreenDrawingOverlay(props: ScreenDrawingOverlayProps): React.JS
   const [liveScene, setLiveScene] = useState<ScreenDrawingSceneSnapshot>(EMPTY_SCENE);
   const [tool, setTool] = useState<InteractiveTool>('freehand');
   const [draftPoints, setDraftPoints] = useState<ScreenDrawingPoint[]>([]);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const drawingRef = useRef(false);
 
   const scene = props.snapshotOverride ?? liveScene;
+
+  useEffect(() => {
+    const hasTimedAnnotations = scene.annotations.some((a) => !a.pinned && typeof a.expiresAt === 'number');
+    if (!hasTimedAnnotations) return;
+    const timer = window.setInterval(() => setNowMs(Date.now()), 500);
+    return () => window.clearInterval(timer);
+  }, [scene.annotations]);
 
   useEffect(() => {
     if (props.snapshotOverride || bridgeStatus.kind !== 'ready' || !bridgeStatus.bridge.drawing) return;
@@ -99,7 +107,13 @@ export function ScreenDrawingOverlay(props: ScreenDrawingOverlayProps): React.JS
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [scene.interactive, callExitInteractive]);
 
-  if (!scene.visible) return <div aria-hidden="true" />;
+  const activeAnnotations = props.snapshotOverride
+    ? scene.annotations
+    : scene.annotations.filter((a) => a.pinned || a.expiresAt === null || a.expiresAt > nowMs);
+
+  if (!scene.visible || (!scene.interactive && activeAnnotations.length === 0)) {
+    return <div aria-hidden="true" />;
+  }
 
   const viewport = scene.viewport ?? { x: 0, y: 0, width: 1920, height: 1080 };
   const vx = viewport.x;
@@ -150,7 +164,7 @@ export function ScreenDrawingOverlay(props: ScreenDrawingOverlayProps): React.JS
     }
   };
 
-  const spotlight = scene.annotations.find((a) => a.kind === 'spotlight' && a.bounds);
+  const spotlight = activeAnnotations.find((a) => a.kind === 'spotlight' && a.bounds);
 
   return (
     <div
@@ -207,7 +221,7 @@ export function ScreenDrawingOverlay(props: ScreenDrawingOverlayProps): React.JS
           />
         )}
 
-        {scene.annotations.map((ann) => (
+        {activeAnnotations.map((ann) => (
           <AnnotationNode key={ann.id} annotation={ann} vx={vx} vy={vy} vw={vw} />
         ))}
 

@@ -1703,6 +1703,17 @@ export interface CypsBridge {
     }>;
     onUpdate(handler: (snapshot: ScreenDrawingSceneSnapshot) => void): () => void;
   };
+  skydive?: {
+    start(goal: string, speedTier?: SkydiveSpeedTier): Promise<SkydiveSessionSnapshot>;
+    stop(reason?: string): Promise<SkydiveSessionSnapshot>;
+    pause(reason?: string): Promise<SkydiveSessionSnapshot>;
+    resume(): Promise<SkydiveSessionSnapshot>;
+    steer(instruction: string): Promise<SkydiveSessionSnapshot>;
+    setSpeed(speedTier: SkydiveSpeedTier): Promise<SkydiveSessionSnapshot>;
+    status(): Promise<SkydiveSessionSnapshot>;
+    confirmSafety(approved: boolean): Promise<SkydiveSessionSnapshot>;
+    onUpdate(handler: (snapshot: SkydiveSessionSnapshot) => void): () => void;
+  };
   board: {
     getState(): Promise<BoardSnapshot>;
     apply(operations: BoardOperation[], expectedRevision?: number): Promise<BoardSnapshot>;
@@ -2160,4 +2171,46 @@ export interface ScreenDrawingSceneSnapshot {
   canRedo: boolean;
   updatedAt: number;
   viewport?: ScreenDrawingRect | null;
+}
+
+export type SkydiveSpeedTier = 'careful' | 'normal' | 'fastest';
+
+export type SkydiveSessionState =
+  | 'idle'
+  | 'watching'
+  | 'planning'
+  | 'acting'
+  | 'paused_human'
+  | 'awaiting_safety'
+  | 'completed'
+  | 'stopped'
+  | 'error';
+
+export interface SkydiveSessionSnapshot {
+  sessionId: string | null;
+  goal: string;
+  speedTier: SkydiveSpeedTier;
+  tierConfig?: {
+    label: string;
+    settleMs: number;
+    maxActionsPerBatch: number;
+    captureIntervalMs: number;
+  };
+  state: SkydiveSessionState;
+  narration: string;
+  stepCount: number;
+  actionCount: number;
+  startedAt: number;
+  updatedAt: number;
+  pendingSteeringCount: number;
+  recentSteps: Array<{ step: number; at: number; summary: string; actions: number }>;
+  pendingSafety: {
+    reason: string;
+    actions: Array<Record<string, unknown>>;
+    narration: string;
+  } | null;
+  lastError: string | null;
+  pauseReason: string | null;
+  lastPlanMs?: number;
+  lastCaptureMs?: number;
 }

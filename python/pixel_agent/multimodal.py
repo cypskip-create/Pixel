@@ -395,7 +395,12 @@ def generate_image_artifact(
         return {"ok": False, "error": f"Image generation requires a configured API key for '{provider}'."}
 
     prov = (provider or "openai").strip().lower()
-    out_root = Path(output_dir) if output_dir else Path(os.getcwd()) / "artifacts"
+    default_root = (
+        Path(os.environ["PIXEL_WORKSPACE_DATA_DIR"]) / "artifacts"
+        if os.environ.get("PIXEL_WORKSPACE_DATA_DIR")
+        else Path.home() / ".pixel" / "artifacts"
+    )
+    out_root = Path(output_dir) if output_dir else default_root
     out_root.mkdir(parents=True, exist_ok=True)
     ssl_ctx = ssl.create_default_context()
 

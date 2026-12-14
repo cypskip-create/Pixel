@@ -165,6 +165,101 @@ export interface NativeCommands {
     };
     result: { window: WindowInfo; key: string; executed: true };
   };
+  capture_screen_fast: {
+    args: {
+      x?: number;
+      y?: number;
+      width?: number;
+      height?: number;
+      maxWidth?: number;
+      maxHeight?: number;
+      quality?: number;
+      format?: 'jpeg' | 'png';
+    };
+    result: {
+      base64: string;
+      format: 'image/jpeg' | 'image/png';
+      width: number;
+      height: number;
+      screenX: number;
+      screenY: number;
+      screenWidth: number;
+      screenHeight: number;
+      cursorX: number;
+      cursorY: number;
+      frameHash: string;
+      doubleEscapeTriggered: boolean;
+      capturedAtMs: number;
+    };
+  };
+  get_cursor_pos: {
+    args: { resetEscape?: boolean };
+    result: {
+      x: number;
+      y: number;
+      doubleEscapeTriggered: boolean;
+      escapeDown: boolean;
+      timestampMs: number;
+    };
+  };
+  desktop_mouse: {
+    args: {
+      action: 'move' | 'hover' | 'click' | 'double_click' | 'right_click' | 'middle_click' | 'drag' | 'scroll';
+      x?: number;
+      y?: number;
+      toX?: number;
+      toY?: number;
+      delta?: number;
+      horizontal?: boolean;
+      speedTier?: 'careful' | 'normal' | 'fastest';
+      detectHumanOverride?: boolean;
+    };
+    result: {
+      action: string;
+      x: number;
+      y: number;
+      executed: boolean;
+      humanOverride: boolean;
+      doubleEscapeTriggered: boolean;
+    };
+  };
+  desktop_type: {
+    args: {
+      text: string;
+      speedTier?: 'careful' | 'normal' | 'fastest';
+      pressEnter?: boolean;
+    };
+    result: {
+      typedChars: number;
+      pressEnter?: boolean;
+      executed: boolean;
+      doubleEscapeTriggered: boolean;
+    };
+  };
+  desktop_key: {
+    args: { key: string };
+    result: {
+      key: string;
+      executed: boolean;
+      doubleEscapeTriggered: boolean;
+    };
+  };
+  desktop_batch: {
+    args: {
+      steps: Array<Record<string, unknown>>;
+      speedTier?: 'careful' | 'normal' | 'fastest';
+      detectHumanOverride?: boolean;
+    };
+    result: {
+      executedCount: number;
+      results: Array<Record<string, unknown>>;
+      interrupted: boolean;
+      humanOverride: boolean;
+      doubleEscapeTriggered: boolean;
+      cursorX: number;
+      cursorY: number;
+    };
+  };
 }
 
 export class NativeHelperError extends Error {

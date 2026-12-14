@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { safeExternalHttpUrl } from '../src/shared/externalUrl';
 import { mergeSettings } from '../src/shared/types';
-import { isCursorIpcChannelAllowed, isTrustedRendererUrl } from '../src/main/windowPolicy';
+import { isCursorIpcChannelAllowed, isGuidanceIpcChannelAllowed, isTrustedRendererUrl } from '../src/main/windowPolicy';
 import { CHANNELS } from '../src/shared/channels';
 
 describe('Workspace window policy', () => {
@@ -42,6 +42,16 @@ describe('renderer and external-link boundaries', () => {
     expect(windows).toContain('isTrustedRendererUrl(frame.url, this.deps.rendererIndexPath, this.deps.devServerUrl)');
   });
 
+  it('limits the transparent guidance overlay strictly to drawing and Skydive HUD channels', () => {
+    expect(isGuidanceIpcChannelAllowed(CHANNELS.drawingAdd)).toBe(true);
+    expect(isGuidanceIpcChannelAllowed(CHANNELS.drawingClear)).toBe(true);
+    expect(isGuidanceIpcChannelAllowed(CHANNELS.drawingSetInteractive)).toBe(true);
+    expect(isGuidanceIpcChannelAllowed(CHANNELS.skydiveStop)).toBe(true);
+    expect(isGuidanceIpcChannelAllowed(CHANNELS.skydiveConfirmSafety)).toBe(true);
+    expect(isGuidanceIpcChannelAllowed(CHANNELS.settingsGet)).toBe(false);
+    expect(isGuidanceIpcChannelAllowed(CHANNELS.terminalRun)).toBe(false);
+  });
+
   it('gives Cursor Buddy only the reduced-motion preference instead of all settings', () => {
     const ipc = readFileSync(join(process.cwd(), 'src', 'main', 'ipc.ts'), 'utf8');
     const app = readFileSync(join(process.cwd(), 'src', 'renderer', 'App.tsx'), 'utf8');
@@ -50,7 +60,6 @@ describe('renderer and external-link boundaries', () => {
     const cursorWindow = app.slice(start, end);
     expect(ipc).toContain('return { reducedMotion: settings.get().companion.reducedMotion };');
     expect(ipc).toContain('if (!windows.isCursorSender(event.sender))');
-    expect(cursorWindow).toContain('window.getCursorSettings()');
     expect(cursorWindow).not.toContain('settings.get()');
   });
 

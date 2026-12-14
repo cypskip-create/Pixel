@@ -34,6 +34,8 @@ const MAX_LOG_BYTES = 512 * 1024;
 
 function candidateLogPaths(): string[] {
   const paths: string[] = [];
+  const override = process.env.PIXEL_USER_DATA_DIR?.trim();
+  if (override) paths.push(override);
   const appData = process.env.APPDATA;
   if (appData && appData.trim().length > 0) paths.push(join(appData, 'Pixel'));
   // The previous product name, so a pre-migration launch is still captured.
@@ -47,7 +49,9 @@ function pickLogPath(): string {
   for (const dir of candidateLogPaths()) {
     try {
       mkdirSync(dir, { recursive: true });
-      return join(dir, 'pixel-startup.log');
+      const candidate = join(dir, 'pixel-startup.log');
+      appendFileSync(candidate, '', 'utf8');
+      return candidate;
     } catch {
       // Try the next candidate.
     }

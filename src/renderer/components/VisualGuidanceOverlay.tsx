@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { VisualGuidanceSnapshot } from '@shared/types';
+import type { SkydiveSessionSnapshot, VisualGuidanceSnapshot } from '@shared/types';
 import { useBridge } from '@/hooks/useBridge';
 import { ScreenDrawingOverlay } from './ScreenDrawingOverlay';
 
@@ -9,15 +9,50 @@ const EMPTY: VisualGuidanceSnapshot = { visible: false, bounds: null, annotation
 export function VisualGuidanceOverlay(): React.JSX.Element {
   const bridgeStatus = useBridge();
   const [snapshot, setSnapshot] = useState<VisualGuidanceSnapshot>(EMPTY);
+  const [skydive, setSkydive] = useState<SkydiveSessionSnapshot | null>(null);
   useEffect(() => {
     if (bridgeStatus.kind !== 'ready') return;
-    return bridgeStatus.bridge.screen.onGuidanceUpdate(setSnapshot);
+    const unsubGuide = bridgeStatus.bridge.screen.onGuidanceUpdate(setSnapshot);
+    const unsubSky = bridgeStatus.bridge.skydive?.onUpdate(setSkydive);
+    return () => {
+      unsubGuide();
+      unsubSky?.();
+    };
   }, [bridgeStatus]);
+
+  const showSkydivePill =
+    skydive !== null &&
+    (skydive.state === 'watching' ||
+      skydive.state === 'planning' ||
+      skydive.state === 'acting' ||
+      skydive.state === 'paused_human' ||
+      skydive.state === 'awaiting_safety');
 
   const viewport = snapshot.visible && snapshot.bounds ? snapshot.bounds : null;
   return (
     <>
       <ScreenDrawingOverlay />
+      {showSkydivePill && skydive && (
+        <div
+          data-testid="skydive-live-pill"
+          className="pointer-events-none fixed left-1/2 top-3 z-50 flex -translate-x-1/2 items-center gap-2.5 rounded-full border border-[#4299F5]/60 bg-[#141414]/92 px-4 py-1.5 text-xs text-[#F4F4F4] shadow-2xl"
+        >
+          <span
+            className={`h-2 w-2 rounded-full ${
+              skydive.state === 'paused_human' || skydive.state === 'awaiting_safety'
+                ? 'bg-white/60'
+                : 'bg-[#4299F5]'
+            }`}
+          />
+          <span className="font-semibold tracking-wide text-[#4299F5]">Skydive</span>
+          <span className="max-w-[360px] truncate text-white/90">
+            {skydive.narration || skydive.goal}
+          </span>
+          <span className="text-[10px] uppercase tracking-wider text-white/55">
+            {skydive.speedTier} · Esc×2 stop
+          </span>
+        </div>
+      )}
       {viewport && (
         <svg
           aria-hidden="true"

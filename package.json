@@ -21,6 +21,7 @@
     "ensure:electron-runtime": "node scripts/ensure-electron-runtime.mjs",
     "verify": "npm run typecheck && npm test && npm run build",
     "build:native": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-native.ps1",
+    "build:python-runtime": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-python-runtime.ps1",
     "build:voice-worker": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-voice-worker.ps1",
     "setup:voice-dev": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/setup-voice-dev.ps1",
     "test:voice-worker-smoke": "vitest run tests/voice-worker-smoke.test.ts",
@@ -34,10 +35,10 @@
     "test": "node scripts/test.mjs",
     "test:watch": "node scripts/test.mjs --watch",
     "test:voice-worker": "python -m unittest discover -s python/tests -v",
-    "pack": "npm run build && npm run build:native && npm run build:voice-worker && electron-builder --win --dir --publish never",
-    "dist": "npm run pack && electron-builder --win --publish never",
-    "diagnose:installer": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/diagnose-installer.ps1",
-    "repair:install": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/repair-install-state.ps1",
+    "build:app": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-app.ps1",
+    "pack": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-app.ps1",
+    "dist": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-app.ps1",
+    "dist:with-voice": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-app.ps1 -WithVoice",
     "check:scope": "node scripts/check-no-bulk-import.mjs"
   },
   "dependencies": {
